@@ -1,0 +1,1271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Debit Instruction & Identity-cum-Access Card Form | Startek</title>
+
+  <!-- Bootstrap 5 CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <!-- Bootstrap Icons -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
+
+  <style>
+    /* =========================================
+       GLOBAL & THEME STYLES
+       ========================================= */
+    :root {
+      --glass-bg: rgba(255, 255, 255, 0.82);
+      --glass-border: rgba(255, 255, 255, 0.55);
+      --glass-shadow: 0 12px 40px rgba(15, 23, 42, 0.14);
+      --brand-primary: #1d4ed8;
+      --brand-dark: #0f172a;
+    }
+
+    html, body {
+      min-height: 100%;
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 45%, #1e3a5f 100%);
+      color: #0f172a;
+      overflow-x: hidden;
+    }
+
+    /* Fixed Three.js WebGL Background Canvas */
+    #three-bg {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: -1;
+      pointer-events: none;
+      display: block;
+    }
+
+    /* Frosted Glass UI Containers */
+    .glass-nav {
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .glass-card {
+      background: var(--glass-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      border-radius: 1rem;
+    }
+
+    /* Custom Bootstrap Nav Pills */
+    .nav-pills .nav-link {
+      color: rgba(255, 255, 255, 0.85);
+      font-weight: 500;
+      border-radius: 0.65rem;
+      padding: 0.55rem 1.25rem;
+      transition: all 0.2s ease;
+    }
+
+    .nav-pills .nav-link:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+    }
+
+    .nav-pills .nav-link.active {
+      background: #2563eb;
+      color: #ffffff;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+    }
+
+    /* Signature Pad Canvas */
+    .signature-pad-wrapper {
+      border: 1.5px dashed #94a3b8;
+      border-radius: 0.75rem;
+      background: #ffffff;
+      position: relative;
+      overflow: hidden;
+      touch-action: none;
+    }
+
+    #signature-pad {
+      width: 100%;
+      height: 130px;
+      display: block;
+      cursor: crosshair;
+    }
+
+    /* Photo Thumbnail Preview in Entry Tab */
+    .photo-thumb-preview {
+      width: 72px;
+      height: 88px;
+      object-fit: cover;
+      border-radius: 0.5rem;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+    }
+
+    /* =========================================
+       A4 FORM SHEET STYLING (EXACT GEOMETRY)
+       ========================================= */
+    .a4-scroll-wrapper {
+      width: 100%;
+      overflow-x: auto;
+      padding: 1rem 0 2.5rem 0;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    #a4-sheet {
+      width: 210mm;
+      min-height: 297mm;
+      margin: 0 auto;
+      padding: 18mm 20mm;
+      background: #ffffff;
+      color: #000000;
+      box-shadow: 0 10px 35px rgba(0, 0, 0, 0.28);
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      box-sizing: border-box;
+      position: relative;
+    }
+
+    .doc-date-row {
+      margin-bottom: 14px;
+      font-size: 13.5px;
+    }
+
+    .doc-underline {
+      display: inline-block;
+      border-bottom: 1px solid #000000;
+      padding: 0 6px 1px 6px;
+      min-width: 110px;
+      font-weight: 500;
+      line-height: 1.25;
+      vertical-align: baseline;
+    }
+
+    .doc-underline-name {
+      min-width: 255px;
+    }
+
+    .doc-underline-sap {
+      min-width: 115px;
+    }
+
+    .doc-recipient {
+      margin-bottom: 18px;
+      line-height: 1.45;
+    }
+
+    .doc-title {
+      text-align: center;
+      font-weight: 700;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font-size: 15px;
+      letter-spacing: 0.4px;
+      margin: 10px 0 26px 0;
+      text-transform: uppercase;
+    }
+
+    .doc-declaration {
+      margin-bottom: 20px;
+      line-height: 1.8;
+    }
+
+    .doc-list {
+      list-style: none;
+      padding-left: 0;
+      margin: 0 0 22px 0;
+    }
+
+    .doc-list li {
+      margin-bottom: 6px;
+      padding: 2px 6px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .doc-list li.selected-item {
+      font-weight: 700;
+      background-color: #f1f5f9;
+    }
+
+    .doc-tick {
+      display: inline-block;
+      width: 16px;
+      font-weight: 700;
+      color: #000000;
+      text-align: center;
+    }
+
+    .doc-paragraph {
+      margin-bottom: 18px;
+      line-height: 1.55;
+    }
+
+    .doc-regards {
+      margin-top: 26px;
+      margin-bottom: 8px;
+    }
+
+    .doc-sig-box-top {
+      height: 46px;
+      display: flex;
+      align-items: flex-end;
+      margin-bottom: 4px;
+    }
+
+    .doc-sig-img {
+      max-height: 44px;
+      max-width: 190px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .doc-dashed-divider {
+      border: none;
+      border-top: 1.5px dashed #333333;
+      margin: 26px 0 18px 0;
+    }
+
+    .doc-bottom-heading {
+      font-size: 13.5px;
+      margin-bottom: 12px;
+      font-weight: 400;
+    }
+
+    /* Exact 3-Column Bordered Table */
+    .doc-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      border: 1px solid #000000;
+    }
+
+    .doc-table td {
+      border: 1px solid #000000;
+      vertical-align: middle;
+      padding: 8px 10px;
+      font-size: 13.5px;
+      color: #000000;
+    }
+
+    .doc-table .col-label {
+      width: 26%;
+      text-align: center;
+      font-weight: 400;
+      height: 42px;
+    }
+
+    .doc-table .col-value {
+      width: 46%;
+      text-align: left;
+      padding-left: 16px;
+      font-weight: 500;
+      word-break: break-word;
+    }
+
+    .doc-table .col-photo {
+      width: 28%;
+      text-align: center;
+      vertical-align: middle;
+      padding: 8px;
+    }
+
+    .doc-photo-frame {
+      width: 35mm;
+      height: 45mm;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      border: 1px dashed #cbd5e1;
+      background: #fafafa;
+    }
+
+    .doc-photo-frame.has-photo {
+      border: 1px solid #000000;
+      background: #ffffff;
+    }
+
+    .doc-photo-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .doc-photo-placeholder {
+      font-size: 11px;
+      color: #94a3b8;
+      text-align: center;
+      padding: 6px;
+      line-height: 1.3;
+    }
+
+    .doc-table-sig-cell {
+      height: 48px;
+      display: flex;
+      align-items: center;
+    }
+
+    .doc-table-sig-img {
+      max-height: 42px;
+      max-width: 170px;
+      object-fit: contain;
+    }
+
+    /* Toast Notification Positioning */
+    .toast-container {
+      z-index: 1090;
+    }
+
+    /* =========================================
+       PRINT STYLES (EXACT SINGLE A4 PAGE)
+       ========================================= */
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+
+    @media print {
+      html, body {
+        width: 210mm;
+        height: 297mm;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        overflow: visible !important;
+      }
+
+      /* Hide all UI chrome and Three.js background */
+      #three-bg,
+      .no-print,
+      header,
+      .toast-container {
+        display: none !important;
+      }
+
+      .container,
+      .tab-content,
+      #form-tab-pane,
+      .a4-scroll-wrapper {
+        display: block !important;
+        width: 100% !important;
+        max-width: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+      }
+
+      #a4-sheet {
+        width: 210mm !important;
+        min-height: 297mm !important;
+        margin: 0 !important;
+        padding: 18mm 20mm !important;
+        box-shadow: none !important;
+        border: none !important;
+        page-break-after: avoid;
+      }
+
+      .doc-list li.selected-item {
+        background-color: transparent !important;
+      }
+
+      .doc-photo-frame:not(.has-photo) {
+        border: none !important;
+        background: transparent !important;
+      }
+
+      .doc-photo-placeholder {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Three.js Ambient 3D Background -->
+  <canvas id="three-bg" aria-hidden="true"></canvas>
+
+  <!-- Top Navigation Header -->
+  <header class="glass-nav sticky-top no-print">
+    <div class="container py-2">
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <div class="d-flex align-items-center gap-2 text-white">
+          <div class="bg-primary bg-gradient rounded-3 d-flex align-items-center justify-content-center" style="width: 38px; height: 38px;">
+            <i class="bi bi-file-earmark-text-fill fs-5"></i>
+          </div>
+          <div>
+            <div class="fw-semibold lh-sm" style="font-size: 0.98rem;">ID Card Debit Consent Module || HR Dept - Startek</div>
+            <div class="text-white-50" style="font-size: 0.75rem;">Debit Instruction &amp; Identity-cum-Access Card</div>
+          </div>
+        </div>
+
+        <!-- Two Main Bootstrap Tabs -->
+        <ul class="nav nav-pills" id="mainTabs" role="tablist">
+          <li class="nav-item" role="presentation">
+            <button class="nav-link active" id="entry-tab" data-bs-toggle="pill" data-bs-target="#entry-tab-pane" type="button" role="tab" aria-controls="entry-tab-pane" aria-selected="true">
+              <i class="bi bi-pencil-square me-1"></i> 1. Entry
+            </button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="nav-link" id="form-tab" data-bs-toggle="pill" data-bs-target="#form-tab-pane" type="button" role="tab" aria-controls="form-tab-pane" aria-selected="false">
+              <i class="bi bi-file-earmark-pdf me-1"></i> 2. Form
+            </button>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="container py-4">
+    <div class="tab-content" id="mainTabsContent">
+
+      <!-- =========================================
+           TAB 1: ENTRY (INPUT FORM)
+           ========================================= -->
+      <div class="tab-pane fade show active no-print" id="entry-tab-pane" role="tabpanel" aria-labelledby="entry-tab" tabindex="0">
+        <div class="row justify-content-center">
+          <div class="col-12 col-lg-9 col-xl-8">
+            <div class="glass-card p-3 p-sm-4 p-md-5">
+              <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4 pb-3 border-bottom border-secondary-subtle">
+                <div>
+                  <h1 class="h4 fw-bold mb-1 text-dark">Employee Details Entry</h1>
+                  <p class="text-muted small mb-0">Fill in the required fields to generate your print-ready A4 Debit Instruction form.</p>
+                </div>
+                <button type="button" id="btn-sample-data" class="btn btn-outline-primary btn-sm rounded-pill px-3">
+                  <i class="bi bi-magic me-1"></i> Fill Sample Data
+                </button>
+              </div>
+
+              <form id="entryForm" novalidate>
+                <div class="row g-3">
+                  <!-- Date -->
+                  <div class="col-12 col-md-4">
+                    <label for="inputDate" class="form-label fw-semibold small">Date <span class="text-danger">*</span></label>
+                    <input type="date" class="form-control" id="inputDate" required />
+                    <div class="form-text">Displayed as DD/MM/YY on form.</div>
+                  </div>
+
+                  <!-- Employee Name -->
+                  <div class="col-12 col-md-4">
+                    <label for="inputName" class="form-label fw-semibold small">Employee Name <span class="text-danger">*</span></label>
+                    <input type="text" class="form-control" id="inputName" placeholder="Anurag Reeta Dixit" required />
+                  </div>
+
+                  <!-- SAP ID -->
+                  <div class="col-12 col-md-4">
+                    <label for="inputSapId" class="form-label fw-semibold small">SAP ID <span class="text-danger">*</span></label>
+                    <input type="text" class="form-control" id="inputSapId" placeholder="8054xxxx" required />
+                  </div>
+
+                  <!-- Lost Item Selection -->
+                  <div class="col-12">
+                    <label class="form-label fw-semibold small d-block mb-2">Lost Item Selection <span class="text-danger">*</span></label>
+                    <div class="row g-2">
+                      <div class="col-12 col-md-4">
+                        <label class="border rounded-3 p-2 px-3 bg-white d-flex align-items-start gap-2 h-100 cursor-pointer" style="cursor: pointer;">
+                          <input class="form-check-input mt-1 flex-shrink-0" type="radio" name="lostItem" id="lostItem1" value="1" checked />
+                          <span class="small">
+                            <span class="fw-semibold d-block">Access card + Photo ID card</span>
+                            <span class="text-primary fw-semibold">INR 170.00</span>
+                          </span>
+                        </label>
+                      </div>
+                      <div class="col-12 col-md-4">
+                        <label class="border rounded-3 p-2 px-3 bg-white d-flex align-items-start gap-2 h-100 cursor-pointer" style="cursor: pointer;">
+                          <input class="form-check-input mt-1 flex-shrink-0" type="radio" name="lostItem" id="lostItem2" value="2" />
+                          <span class="small">
+                            <span class="fw-semibold d-block">Photo ID card</span>
+                            <span class="text-primary fw-semibold">INR 85.00</span>
+                          </span>
+                        </label>
+                      </div>
+                      <div class="col-12 col-md-4">
+                        <label class="border rounded-3 p-2 px-3 bg-white d-flex align-items-start gap-2 h-100 cursor-pointer" style="cursor: pointer;">
+                          <input class="form-check-input mt-1 flex-shrink-0" type="radio" name="lostItem" id="lostItem3" value="3" />
+                          <span class="small">
+                            <span class="fw-semibold d-block">Access card</span>
+                            <span class="text-primary fw-semibold">INR 85.00</span>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Blood Group -->
+                  <div class="col-12 col-md-6">
+                    <label for="inputBloodGroup" class="form-label fw-semibold small">Blood Group <span class="text-danger">*</span></label>
+                    <select class="form-select" id="inputBloodGroup" required>
+                      <option value="">Select Blood Group</option>
+                      <option value="A+">A+</option>
+                      <option value="A-">A-</option>
+                      <option value="B+">B+</option>
+                      <option value="B-">B-</option>
+                      <option value="B(-)">B(-)</option>
+                      <option value="AB+">AB+</option>
+                      <option value="AB-">AB-</option>
+                      <option value="O+">O+</option>
+                      <option value="O-">O-</option>
+                      <option value="CUSTOM">Other / Custom...</option>
+                    </select>
+                    <input type="text" class="form-control mt-2 d-none" id="inputBloodGroupCustom" placeholder="Enter custom blood group (e.g. B(-))" />
+                  </div>
+
+                  <!-- Emergency Contact # -->
+                  <div class="col-12 col-md-6">
+                    <label for="inputEmergencyContact" class="form-label fw-semibold small">Emergency Contact # <span class="text-danger">*</span></label>
+                    <input type="tel" class="form-control" id="inputEmergencyContact" placeholder="7460xxxx09" required />
+                  </div>
+
+                  <!-- Passport Photo Upload -->
+                  <div class="col-12">
+                    <label for="inputPhoto" class="form-label fw-semibold small">Passport Photo Upload (Optional)</label>
+                    <div class="d-flex flex-wrap align-items-center gap-3 p-3 bg-white rounded-3 border">
+                      <img id="entryPhotoThumb" src="" alt="Photo preview" class="photo-thumb-preview d-none" />
+                      <div id="entryPhotoEmpty" class="photo-thumb-preview d-flex flex-column align-items-center justify-content-center text-muted small text-center p-1">
+                        <i class="bi bi-person-bounding-box fs-4"></i>
+                        <span style="font-size: 0.68rem;">No Photo</span>
+                      </div>
+                      <div class="flex-grow-1">
+                        <input class="form-control form-control-sm mb-2" type="file" id="inputPhoto" accept="image/*" />
+                        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                          <span class="text-muted" style="font-size: 0.78rem;">Auto-fitted to passport size box on the A4 sheet.</span>
+                          <button type="button" id="btn-remove-photo" class="btn btn-outline-danger btn-sm d-none">
+                            <i class="bi bi-trash3 me-1"></i> Remove Photo
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Employee Signature Pad -->
+                  <div class="col-12">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                      <label class="form-label fw-semibold small mb-0">Employee Signature (Optional)</label>
+                      <button type="button" id="btn-clear-sig" class="btn btn-link btn-sm text-danger text-decoration-none p-0">
+                        <i class="bi bi-eraser me-1"></i> Clear Signature
+                      </button>
+                    </div>
+                    <div class="signature-pad-wrapper">
+                      <canvas id="signature-pad"></canvas>
+                    </div>
+                    <div class="form-text">Draw with mouse or finger, or leave blank to sign by hand after printing.</div>
+                  </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-4 pt-3 border-top border-secondary-subtle">
+                  <button type="button" id="btn-reset-form" class="btn btn-outline-secondary">
+                    <i class="bi bi-arrow-counterclockwise me-1"></i> Reset
+                  </button>
+                  <button type="submit" id="btn-load-form" class="btn btn-primary btn-lg px-4 shadow-sm">
+                    <i class="bi bi-file-earmark-check me-1"></i> Load Form
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- =========================================
+           TAB 2: FORM (DYNAMIC A4 PRE-FILLED SHEET)
+           ========================================= -->
+      <div class="tab-pane fade" id="form-tab-pane" role="tabpanel" aria-labelledby="form-tab" tabindex="0">
+
+        <!-- Top Action Bar (Hidden on Print / PDF) -->
+        <div class="glass-card p-3 mb-3 no-print">
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div class="d-flex align-items-center gap-2">
+              <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
+                <i class="bi bi-check-circle-fill me-1"></i> A4 Ready
+              </span>
+              <span class="small text-muted d-none d-sm-inline">210mm &times; 297mm Portrait</span>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <button type="button" id="btn-edit-details" class="btn btn-outline-secondary btn-sm px-3">
+                <i class="bi bi-pencil me-1"></i> Edit Details
+              </button>
+              <button type="button" id="btn-print-form" class="btn btn-dark btn-sm px-3">
+                <i class="bi bi-printer me-1"></i> Print Form
+              </button>
+              <button type="button" id="btn-download-pdf" class="btn btn-primary btn-sm px-3">
+                <i class="bi bi-download me-1"></i> Download as PDF
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Responsive Preview Wrapper around exact A4 Sheet -->
+        <div class="a4-scroll-wrapper">
+          <div id="a4-sheet">
+            <!-- 1. Date Line -->
+            <div class="doc-date-row">
+              Date: <span class="doc-underline" id="outDate">&nbsp;</span>
+            </div>
+
+            <!-- 2. Recipient Block -->
+            <div class="doc-recipient">
+              <div>To,</div>
+              <div style="height: 10px;"></div>
+              <div>Human Resource Department</div>
+              <div>Aegis Customer Support Services Pvt Ltd</div>
+              <div>Noida (UP).</div>
+            </div>
+
+            <!-- 3. Document Title -->
+            <div class="doc-title">DEBIT INSTRUCTION</div>
+
+            <!-- 4. Declaration Line -->
+            <div class="doc-declaration">
+              I, <span class="doc-underline doc-underline-name" id="outNameTop">&nbsp;</span>
+              SAP ID: <span class="doc-underline doc-underline-sap" id="outSapTop">&nbsp;</span>, have lost my:
+            </div>
+
+            <!-- 5. Lost Items List -->
+            <ul class="doc-list" id="outLostList">
+              <li data-item="1"><span class="doc-tick" id="tickLost1"></span><span>1. Access card + Photo ID card</span></li>
+              <li data-item="2"><span class="doc-tick" id="tickLost2"></span><span>2. Photo ID card</span></li>
+              <li data-item="3"><span class="doc-tick" id="tickLost3"></span><span>3. Access card</span></li>
+            </ul>
+
+            <!-- 6. Deduction Paragraph -->
+            <div class="doc-paragraph">
+              I am not able to locate it, so kindly issue me a new one and deduct the amount from my salary as per rules:
+            </div>
+
+            <!-- 7. Fee Schedule List -->
+            <ul class="doc-list" id="outFeeList">
+              <li data-item="1"><span class="doc-tick" id="tickFee1"></span><span>1. Access Card + Photo ID card &ndash; INR 170.00</span></li>
+              <li data-item="2"><span class="doc-tick" id="tickFee2"></span><span>2. Photo ID card &ndash; INR 85.00</span></li>
+              <li data-item="3"><span class="doc-tick" id="tickFee3"></span><span>3. Access Card &ndash; INR 85.00</span></li>
+            </ul>
+
+            <!-- 8. Sign-off Section -->
+            <div class="doc-regards">Regards,</div>
+            <div class="doc-sig-box-top">
+              <img id="outSigTop" class="doc-sig-img d-none" alt="Employee Signature" />
+            </div>
+            <div>(Signature of the employee)</div>
+
+            <!-- 9. Horizontal Dashed Divider Line -->
+            <hr class="doc-dashed-divider" />
+
+            <!-- 10. Bottom Section Header -->
+            <div class="doc-bottom-heading">
+              For Identity-<em>cum</em>-Access Card (<em>To be filled by the employee</em>)
+            </div>
+
+            <!-- 11. Bordered 3-Column Table -->
+            <table class="doc-table">
+              <tbody>
+                <tr>
+                  <td class="col-label">SAP ID</td>
+                  <td class="col-value" id="outSapTable"></td>
+                  <td class="col-photo" rowspan="5">
+                    <div class="doc-photo-frame" id="outPhotoFrame">
+                      <img id="outPhotoImg" class="d-none" alt="Passport Photo" />
+                      <div id="outPhotoPlaceholder" class="doc-photo-placeholder">
+                        Affix<br />Passport<br />Photo
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td class="col-label">Name</td>
+                  <td class="col-value" id="outNameTable"></td>
+                </tr>
+                <tr>
+                  <td class="col-label">Blood Group</td>
+                  <td class="col-value" id="outBloodTable"></td>
+                </tr>
+                <tr>
+                  <td class="col-label">Emergency Contact #</td>
+                  <td class="col-value" id="outEmergencyTable"></td>
+                </tr>
+                <tr>
+                  <td class="col-label">Signature</td>
+                  <td class="col-value">
+                    <div class="doc-table-sig-cell">
+                      <img id="outSigTable" class="doc-table-sig-img d-none" alt="Employee Signature" />
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <!-- Toast Notification Container (Replaces alert()) -->
+  <div class="toast-container position-fixed bottom-0 end-0 p-3 no-print">
+    <div id="appToast" class="toast align-items-center text-bg-dark border-0" role="alert" aria-live="assertive" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body" id="appToastMessage">Action completed.</div>
+        <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bootstrap 5 JS Bundle -->
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <!-- Three.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- html2pdf.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+
+  <script>
+    /**
+     * =========================================================
+     * APPLICATION STATE & HELPERS
+     * =========================================================
+     */
+    const appState = {
+      photoDataUrl: "",
+      hasSignature: false,
+      signatureDataUrl: ""
+    };
+
+    /**
+     * Show a non-blocking Bootstrap toast message.
+     * @param {string} message
+     */
+    function showToast(message) {
+      try {
+        const toastEl = document.getElementById("appToast");
+        const msgEl = document.getElementById("appToastMessage");
+        msgEl.textContent = message;
+        const toast = bootstrap.Toast.getOrCreateInstance(toastEl, { delay: 2600 });
+        toast.show();
+      } catch (err) {
+        console.error("Toast error:", err);
+      }
+    }
+
+    /**
+     * Format YYYY-MM-DD date string to DD/MM/YY.
+     * @param {string} isoDate
+     * @returns {string}
+     */
+    function formatDateDDMMYY(isoDate) {
+      if (!isoDate || !isoDate.includes("-")) return "";
+      const parts = isoDate.split("-");
+      if (parts.length !== 3) return isoDate;
+      const [yyyy, mm, dd] = parts;
+      return `${dd}/${mm}/${yyyy.slice(-2)}`;
+    }
+
+    /**
+     * Get today's date in YYYY-MM-DD format (local time).
+     * @returns {string}
+     */
+    function getTodayISO() {
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      const dd = String(now.getDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    /**
+     * =========================================================
+     * INTERACTIVE SIGNATURE PAD (MOUSE & TOUCH)
+     * =========================================================
+     */
+    const sigCanvas = document.getElementById("signature-pad");
+    const sigCtx = sigCanvas.getContext("2d");
+    let isDrawing = false;
+
+    function resizeSignatureCanvas() {
+      const ratio = Math.max(window.devicePixelRatio || 1, 1);
+      const rect = sigCanvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+
+      // Preserve existing drawing if present
+      const existingData = appState.hasSignature ? sigCanvas.toDataURL("image/png") : null;
+
+      sigCanvas.width = rect.width * ratio;
+      sigCanvas.height = rect.height * ratio;
+      sigCtx.scale(ratio, ratio);
+      sigCtx.lineWidth = 2.1;
+      sigCtx.lineCap = "round";
+      sigCtx.lineJoin = "round";
+      sigCtx.strokeStyle = "#0f172a";
+
+      if (existingData) {
+        const img = new Image();
+        img.onload = () => {
+          sigCtx.drawImage(img, 0, 0, rect.width, rect.height);
+        };
+        img.src = existingData;
+      }
+    }
+
+    function getPointerPos(e) {
+      const rect = sigCanvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: clientX - rect.left,
+        y: clientY - rect.top
+      };
+    }
+
+    function startDrawing(e) {
+      e.preventDefault();
+      isDrawing = true;
+      const pos = getPointerPos(e);
+      sigCtx.beginPath();
+      sigCtx.moveTo(pos.x, pos.y);
+    }
+
+    function draw(e) {
+      if (!isDrawing) return;
+      e.preventDefault();
+      const pos = getPointerPos(e);
+      sigCtx.lineTo(pos.x, pos.y);
+      sigCtx.stroke();
+      appState.hasSignature = true;
+    }
+
+    function stopDrawing() {
+      if (!isDrawing) return;
+      isDrawing = false;
+      sigCtx.closePath();
+      if (appState.hasSignature) {
+        appState.signatureDataUrl = sigCanvas.toDataURL("image/png");
+      }
+    }
+
+    function clearSignature() {
+      const rect = sigCanvas.getBoundingClientRect();
+      sigCtx.clearRect(0, 0, rect.width, rect.height);
+      appState.hasSignature = false;
+      appState.signatureDataUrl = "";
+    }
+
+    sigCanvas.addEventListener("mousedown", startDrawing);
+    sigCanvas.addEventListener("mousemove", draw);
+    window.addEventListener("mouseup", stopDrawing);
+
+    sigCanvas.addEventListener("touchstart", startDrawing, { passive: false });
+    sigCanvas.addEventListener("touchmove", draw, { passive: false });
+    window.addEventListener("touchend", stopDrawing);
+
+    document.getElementById("btn-clear-sig").addEventListener("click", () => {
+      clearSignature();
+      showToast("Signature cleared.");
+    });
+
+    /**
+     * =========================================================
+     * FORM CONTROLS & DYNAMIC A4 SYNC
+     * =========================================================
+     */
+    const inputDate = document.getElementById("inputDate");
+    const inputName = document.getElementById("inputName");
+    const inputSapId = document.getElementById("inputSapId");
+    const inputBloodGroup = document.getElementById("inputBloodGroup");
+    const inputBloodGroupCustom = document.getElementById("inputBloodGroupCustom");
+    const inputEmergencyContact = document.getElementById("inputEmergencyContact");
+    const inputPhoto = document.getElementById("inputPhoto");
+    const entryPhotoThumb = document.getElementById("entryPhotoThumb");
+    const entryPhotoEmpty = document.getElementById("entryPhotoEmpty");
+    const btnRemovePhoto = document.getElementById("btn-remove-photo");
+
+    // Default date to today
+    inputDate.value = getTodayISO();
+
+    // Custom Blood Group toggle
+    inputBloodGroup.addEventListener("change", () => {
+      if (inputBloodGroup.value === "CUSTOM") {
+        inputBloodGroupCustom.classList.remove("d-none");
+        inputBloodGroupCustom.focus();
+      } else {
+        inputBloodGroupCustom.classList.add("d-none");
+        inputBloodGroupCustom.value = "";
+      }
+    });
+
+    // Passport Photo Upload Handler
+    inputPhoto.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        appState.photoDataUrl = ev.target.result;
+        entryPhotoThumb.src = appState.photoDataUrl;
+        entryPhotoThumb.classList.remove("d-none");
+        entryPhotoEmpty.classList.add("d-none");
+        btnRemovePhoto.classList.remove("d-none");
+        showToast("Passport photo attached.");
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // Remove Photo Handler
+    btnRemovePhoto.addEventListener("click", () => {
+      appState.photoDataUrl = "";
+      inputPhoto.value = "";
+      entryPhotoThumb.src = "";
+      entryPhotoThumb.classList.add("d-none");
+      entryPhotoEmpty.classList.remove("d-none");
+      btnRemovePhoto.classList.add("d-none");
+      showToast("Photo removed.");
+    });
+
+    /**
+     * Populate the A4 sheet with current form values.
+     */
+    function populateA4Form() {
+      const formattedDate = formatDateDDMMYY(inputDate.value);
+      const nameVal = inputName.value.trim();
+      const sapVal = inputSapId.value.trim();
+      const bloodVal = inputBloodGroup.value === "CUSTOM"
+        ? inputBloodGroupCustom.value.trim()
+        : inputBloodGroup.value;
+      const emergencyVal = inputEmergencyContact.value.trim();
+      const selectedLostRadio = document.querySelector('input[name="lostItem"]:checked');
+      const lostVal = selectedLostRadio ? selectedLostRadio.value : "1";
+
+      // Top section
+      document.getElementById("outDate").innerHTML = formattedDate || "&nbsp;";
+      document.getElementById("outNameTop").innerHTML = nameVal || "&nbsp;";
+      document.getElementById("outSapTop").innerHTML = sapVal || "&nbsp;";
+
+      // Lost items & Fee schedule ticks
+      ["1", "2", "3"].forEach((idx) => {
+        const lostLi = document.querySelector(`#outLostList li[data-item="${idx}"]`);
+        const feeLi = document.querySelector(`#outFeeList li[data-item="${idx}"]`);
+        const tickLost = document.getElementById(`tickLost${idx}`);
+        const tickFee = document.getElementById(`tickFee${idx}`);
+
+        if (idx === lostVal) {
+          lostLi.classList.add("selected-item");
+          feeLi.classList.add("selected-item");
+          tickLost.textContent = "✓";
+          tickFee.textContent = "✓";
+        } else {
+          lostLi.classList.remove("selected-item");
+          feeLi.classList.remove("selected-item");
+          tickLost.textContent = "";
+          tickFee.textContent = "";
+        }
+      });
+
+      // Bottom table
+      document.getElementById("outSapTable").textContent = sapVal;
+      document.getElementById("outNameTable").textContent = nameVal;
+      document.getElementById("outBloodTable").textContent = bloodVal;
+      document.getElementById("outEmergencyTable").textContent = emergencyVal;
+
+      // Photo on A4
+      const outPhotoImg = document.getElementById("outPhotoImg");
+      const outPhotoPlaceholder = document.getElementById("outPhotoPlaceholder");
+      const outPhotoFrame = document.getElementById("outPhotoFrame");
+
+      if (appState.photoDataUrl) {
+        outPhotoImg.src = appState.photoDataUrl;
+        outPhotoImg.classList.remove("d-none");
+        outPhotoPlaceholder.classList.add("d-none");
+        outPhotoFrame.classList.add("has-photo");
+      } else {
+        outPhotoImg.src = "";
+        outPhotoImg.classList.add("d-none");
+        outPhotoPlaceholder.classList.remove("d-none");
+        outPhotoFrame.classList.remove("has-photo");
+      }
+
+      // Signatures on A4 (both locations)
+      const outSigTop = document.getElementById("outSigTop");
+      const outSigTable = document.getElementById("outSigTable");
+
+      if (appState.hasSignature && appState.signatureDataUrl) {
+        outSigTop.src = appState.signatureDataUrl;
+        outSigTable.src = appState.signatureDataUrl;
+        outSigTop.classList.remove("d-none");
+        outSigTable.classList.remove("d-none");
+      } else {
+        outSigTop.src = "";
+        outSigTable.src = "";
+        outSigTop.classList.add("d-none");
+        outSigTable.classList.add("d-none");
+      }
+    }
+
+    // Form Submit -> Load Form & Switch to Tab 2
+    document.getElementById("entryForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      populateA4Form();
+      const formTabTrigger = bootstrap.Tab.getOrCreateInstance(document.getElementById("form-tab"));
+      formTabTrigger.show();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      showToast("A4 Form loaded successfully.");
+    });
+
+    // Sync whenever user clicks directly on Tab 2
+    document.getElementById("form-tab").addEventListener("shown.bs.tab", () => {
+      populateA4Form();
+    });
+
+    // Resize signature pad cleanly when returning to Entry tab
+    document.getElementById("entry-tab").addEventListener("shown.bs.tab", () => {
+      resizeSignatureCanvas();
+    });
+
+    // Fill Sample Data Button
+    document.getElementById("btn-sample-data").addEventListener("click", () => {
+      inputDate.value = "2026-12-02";
+      inputName.value = "Anurag Reeta Dixit";
+      inputSapId.value = "8054xxxx";
+      document.getElementById("lostItem1").checked = true;
+      inputBloodGroup.value = "O+";
+      inputBloodGroupCustom.classList.add("d-none");
+      inputBloodGroupCustom.value = "";
+      inputEmergencyContact.value = "7460xxxx09";
+      populateA4Form();
+      showToast("Sample data filled! Click 'Load Form' to preview.");
+    });
+
+    // Reset Button
+    document.getElementById("btn-reset-form").addEventListener("click", () => {
+      document.getElementById("entryForm").reset();
+      inputDate.value = getTodayISO();
+      inputBloodGroupCustom.classList.add("d-none");
+      btnRemovePhoto.click();
+      clearSignature();
+      populateA4Form();
+      showToast("Form inputs reset.");
+    });
+
+    // Tab 2 Action Bar Buttons
+    document.getElementById("btn-edit-details").addEventListener("click", () => {
+      const entryTabTrigger = bootstrap.Tab.getOrCreateInstance(document.getElementById("entry-tab"));
+      entryTabTrigger.show();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    document.getElementById("btn-print-form").addEventListener("click", () => {
+      populateA4Form();
+      window.print();
+    });
+
+    document.getElementById("btn-download-pdf").addEventListener("click", () => {
+      populateA4Form();
+      const element = document.getElementById("a4-sheet");
+      const sapIdClean = (inputSapId.value.trim() || "Form").replace(/[^a-zA-Z0-9_-]/g, "");
+      const filename = `Debit_Instruction_${sapIdClean}.pdf`;
+
+      const btn = document.getElementById("btn-download-pdf");
+      const originalHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> Generating...`;
+
+      // Temporarily hide placeholder text if no photo is uploaded
+      const placeholder = document.getElementById("outPhotoPlaceholder");
+      const photoFrame = document.getElementById("outPhotoFrame");
+      const wasEmpty = !appState.photoDataUrl;
+      if (wasEmpty) {
+        placeholder.style.visibility = "hidden";
+        photoFrame.style.borderColor = "transparent";
+        photoFrame.style.background = "transparent";
+      }
+
+      const opt = {
+        margin: 0,
+        filename: filename,
+        image: { type: "jpeg", quality: 0.98 },
+        html2canvas: {
+          scale: 2,
+          useCORS: true,
+          letterRendering: true,
+          scrollY: 0
+        },
+        jsPDF: {
+          unit: "mm",
+          format: "a4",
+          orientation: "portrait"
+        },
+        pagebreak: { mode: ["avoid-all"] }
+      };
+
+      html2pdf()
+        .set(opt)
+        .from(element)
+        .save()
+        .then(() => {
+          showToast(`Downloaded ${filename}`);
+        })
+        .catch((err) => {
+          console.error("PDF export error:", err);
+          showToast("PDF export failed. Please try Print -> Save as PDF.");
+        })
+        .finally(() => {
+          if (wasEmpty) {
+            placeholder.style.visibility = "visible";
+            photoFrame.style.borderColor = "";
+            photoFrame.style.background = "";
+          }
+          btn.disabled = false;
+          btn.innerHTML = originalHtml;
+        });
+    });
+
+    /**
+     * =========================================================
+     * THREE.JS SUBTLE 3D CORPORATE BACKGROUND
+     * =========================================================
+     */
+    function initThreeBackground() {
+      try {
+        const canvas = document.getElementById("three-bg");
+        const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 16;
+
+        // Soft Ambient & Directional Lights
+        const ambientLight = new THREE.AmbientLight(0x93c5fd, 0.7);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0x60a5fa, 0.9);
+        dirLight.position.set(8, 12, 10);
+        scene.add(dirLight);
+
+        // Group for parallax
+        const mainGroup = new THREE.Group();
+        scene.add(mainGroup);
+
+        // Floating sleek ID-card-like glassmorphic planes
+        const cards = [];
+        const cardGeo = new THREE.BoxGeometry(2.6, 1.65, 0.06);
+        const cardColors = [0x3b82f6, 0x60a5fa, 0x38bdf8, 0x64748b, 0x1d4ed8];
+
+        for (let i = 0; i < 14; i++) {
+          const mat = new THREE.MeshPhongMaterial({
+            color: cardColors[i % cardColors.length],
+            transparent: true,
+            opacity: 0.14 + Math.random() * 0.1,
+            shininess: 80,
+            side: THREE.DoubleSide
+          });
+
+          const mesh = new THREE.Mesh(cardGeo, mat);
+          mesh.position.set(
+            (Math.random() - 0.5) * 26,
+            (Math.random() - 0.5) * 16,
+            (Math.random() - 0.5) * 10 - 2
+          );
+          mesh.rotation.set(
+            Math.random() * Math.PI,
+            Math.random() * Math.PI,
+            Math.random() * 0.5
+          );
+
+          // Subtle wireframe edge
+          const edges = new THREE.EdgesGeometry(cardGeo);
+          const lineMat = new THREE.LineBasicMaterial({
+            color: 0xbfdbfe,
+            transparent: true,
+            opacity: 0.25
+          });
+          mesh.add(new THREE.LineSegments(edges, lineMat));
+
+          mesh.userData = {
+            speedY: 0.002 + Math.random() * 0.003,
+            rotSpeedX: (Math.random() - 0.5) * 0.004,
+            rotSpeedY: (Math.random() - 0.5) * 0.005,
+            baseY: mesh.position.y,
+            phase: Math.random() * Math.PI * 2
+          };
+
+          mainGroup.add(mesh);
+          cards.push(mesh);
+        }
+
+        // Subtle floating geometric particles
+        const particleCount = 140;
+        const pGeo = new THREE.BufferGeometry();
+        const pPositions = new Float32Array(particleCount * 3);
+        for (let i = 0; i < particleCount; i++) {
+          pPositions[i * 3] = (Math.random() - 0.5) * 32;
+          pPositions[i * 3 + 1] = (Math.random() - 0.5) * 20;
+          pPositions[i * 3 + 2] = (Math.random() - 0.5) * 16 - 3;
+        }
+        pGeo.setAttribute("position", new THREE.BufferAttribute(pPositions, 3));
+        const pMat = new THREE.PointsMaterial({
+          color: 0x93c5fd,
+          size: 0.09,
+          transparent: true,
+          opacity: 0.55
+        });
+        const particles = new THREE.Points(pGeo, pMat);
+        mainGroup.add(particles);
+
+        // Mouse parallax target
+        let targetX = 0;
+        let targetY = 0;
+        window.addEventListener("mousemove", (e) => {
+          targetX = (e.clientX / window.innerWidth - 0.5) * 1.4;
+          targetY = (e.clientY / window.innerHeight - 0.5) * 1.0;
+        });
+
+        window.addEventListener("resize", () => {
+          camera.aspect = window.innerWidth / window.innerHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+          resizeSignatureCanvas();
+        });
+
+        const clock = new THREE.Clock();
+        function animate() {
+          requestAnimationFrame(animate);
+          const t = clock.getElapsedTime();
+
+          cards.forEach((card) => {
+            card.rotation.x += card.userData.rotSpeedX;
+            card.rotation.y += card.userData.rotSpeedY;
+            card.position.y = card.userData.baseY + Math.sin(t * 0.6 + card.userData.phase) * 0.45;
+          });
+
+          particles.rotation.y = t * 0.025;
+
+          // Smooth camera parallax
+          camera.position.x += (targetX - camera.position.x) * 0.04;
+          camera.position.y += (-targetY - camera.position.y) * 0.04;
+          camera.lookAt(scene.position);
+
+          renderer.render(scene, camera);
+        }
+
+        animate();
+      } catch (err) {
+        console.warn("Three.js background could not initialize:", err);
+      }
+    }
+
+    // Initialize everything on window load
+    window.onload = function () {
+      resizeSignatureCanvas();
+      populateA4Form();
+      initThreeBackground();
+    };
+  </script>
+</body>
+</html>
