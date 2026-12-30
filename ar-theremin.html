@@ -1,19 +1,35 @@
 <!DOCTYPE html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Hand-Tracking Theremin</title>
+<title>AR Hand-Tracking Theremin — Instruments & Songs</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, sans-serif; color: #fff; }
   #canvas { display: block; width: 100vw; height: 100vh; }
   #video { display: none; }
-  #status {
-    position: fixed; top: 12px; left: 12px; color: #0f0;
-    font-size: 13px; background: rgba(0,0,0,.65); padding: 6px 12px;
-    border-radius: 6px; pointer-events: none; white-space: pre;
-    font-family: monospace; z-index: 10;
+
+  #panel {
+    position: fixed; top: 12px; left: 12px;
+    background: rgba(0,0,0,0.75);
+    backdrop-filter: blur(8px);
+    border-radius: 10px; padding: 12px 14px;
+    z-index: 20; display: flex; flex-direction: column; gap: 8px;
+    font-size: 13px; border: 1px solid rgba(255,255,255,0.15);
+    min-width: 260px; max-width: 340px;
   }
+  #status { color: #0f0; font-family: monospace; font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row label { flex: 0 0 auto; color: #ccc; font-size: 12px; min-width: 90px; }
+  .row select {
+    flex: 1; background: rgba(255,255,255,0.1); color: #fff;
+    border: 1px solid rgba(255,255,255,0.25); border-radius: 6px;
+    padding: 6px 8px; font-size: 12px; outline: none; cursor: pointer;
+  }
+  .row select option { background: #222; color: #fff; }
+  #hint { color: #888; font-size: 11px; line-height: 1.3; }
+
   #downloadBtn {
     position: fixed; top: 12px; right: 12px; z-index: 100;
     background: #1a73e8; color: #fff; border: none;
@@ -21,74 +37,423 @@
     font-size: 13px; font-weight: 500;
   }
   #downloadBtn:hover { background: #1557b0; }
+  #copyBtn {
+    position: fixed; top: 12px; right: 155px; z-index: 100;
+    background: #444; color: #fff; border: none;
+    padding: 8px 14px; border-radius: 6px; cursor: pointer;
+    font-size: 13px;
+  }
+  #copyBtn:hover { background: #555; }
+
   #hud {
     position: fixed; bottom: 12px; right: 12px;
-    background: rgba(0,0,0,.75); color: #0f0;
+    background: rgba(0,0,0,0.75); color: #0f0;
     font-family: monospace; font-size: 11px;
     padding: 8px 10px; border-radius: 4px;
     line-height: 1.4; z-index: 10;
-    min-width: 200px; max-width: 40vw;
-    pointer-events: none;
+    min-width: 220px; max-width: 45vw; pointer-events: none;
   }
+  #songBanner {
+    position: fixed; bottom: 12px; left: 12px;
+    background: rgba(0,0,0,0.75); color: #ffd54f;
+    font-family: monospace; font-size: 13px;
+    padding: 10px 14px; border-radius: 6px;
+    z-index: 10; display: none;
+    border: 1px solid rgba(255,213,79,0.4); pointer-events: none;
+  }
+  #toast {
+    position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
+    background: rgba(20,20,20,0.95); color: #fff;
+    padding: 10px 18px; border-radius: 8px;
+    font-size: 13px; z-index: 200;
+    opacity: 0; transition: opacity 0.3s; pointer-events: none;
+    max-width: 80vw; text-align: center;
+    border: 1px solid rgba(255,255,255,0.2);
+  }
+  #toast.show { opacity: 1; }
 </style>
 </head>
 <body>
-<video id="video" playsinline=""></video>
+<video id="video" playsinline></video>
 <canvas id="canvas"></canvas>
-<div id="status">Error: Permission denied</div>
+
+<div id="panel">
+  <div id="status">Loading MediaPipe…</div>
+  <div class="row">
+    <label>🎸 Instrument</label>
+    <select id="instrumentSelect"></select>
+  </div>
+  <div class="row">
+    <label>🎵 Song</label>
+    <select id="songSelect"></select>
+  </div>
+  <div id="hint">Pinch both hands to create a string · flick a fingertip across to play · pick a song and it auto-plays in your instrument.</div>
+</div>
+
 <div id="hud"></div>
+<div id="songBanner"></div>
+<div id="toast"></div>
 <button id="downloadBtn">⬇ Download HTML</button>
+<button id="copyBtn">📋 Copy HTML</button>
 
 <script type="module">
 import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
+// ------------------------------------------------------------
+// Capture pristine HTML BEFORE any DOM mutation (dropdowns etc.)
+// ------------------------------------------------------------
+const ORIGINAL_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
 // ============================================================
-// AUDIO — Karplus-Strong plucked-string synthesis
+// AUDIO
 // ============================================================
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-const bufferCache = new Map();
+const ksBufferCache = new Map();
 
-function createKarplusStrongBuffer(frequency, duration = 1.8, decay = 0.995) {
-  const sr = audioCtx.sampleRate;
-  const period = Math.max(2, Math.round(sr / frequency));
-  const length = Math.round(sr * duration);
-  const buffer = audioCtx.createBuffer(1, length, sr);
-  const data = buffer.getChannelData(0);
-  const noise = new Float32Array(period);
-  for (let i = 0; i < period; i++) noise[i] = Math.random() * 2 - 1;
-  let ptr = 0;
-  for (let i = 0; i < length; i++) {
-    const cur = noise[ptr];
-    const nxt = noise[(ptr + 1) % period];
-    data[i] = cur;
-    noise[ptr] = decay * 0.5 * (cur + nxt);
-    ptr = (ptr + 1) % period;
-  }
-  return buffer;
-}
-
-function playPluck(freq, volume = 0.8) {
+function playGuitar(freq, vol) {
   const key = freq.toFixed(1);
-  let buf = bufferCache.get(key);
-  if (!buf) {
-    buf = createKarplusStrongBuffer(freq);
-    bufferCache.set(key, buf);
+  let buffer = ksBufferCache.get(key);
+  if (!buffer) {
+    const sr = audioCtx.sampleRate;
+    const period = Math.max(2, Math.round(sr / freq));
+    const length = Math.round(sr * 1.8);
+    buffer = audioCtx.createBuffer(1, length, sr);
+    const data = buffer.getChannelData(0);
+    const noise = new Float32Array(period);
+    for (let i = 0; i < period; i++) noise[i] = Math.random() * 2 - 1;
+    let ptr = 0;
+    for (let i = 0; i < length; i++) {
+      const cur = noise[ptr];
+      const nxt = noise[(ptr + 1) % period];
+      data[i] = cur;
+      noise[ptr] = 0.995 * 0.5 * (cur + nxt);
+      ptr = (ptr + 1) % period;
+    }
+    ksBufferCache.set(key, buffer);
   }
   const src = audioCtx.createBufferSource();
-  src.buffer = buf;
+  src.buffer = buffer;
   const gain = audioCtx.createGain();
-  gain.gain.value = Math.max(0.15, Math.min(1, volume)) * 0.5;
-  src.connect(gain);
-  gain.connect(audioCtx.destination);
+  gain.gain.value = Math.max(0.15, Math.min(1, vol)) * 0.5;
+  src.connect(gain).connect(audioCtx.destination);
   src.start();
 }
 
+function playPiano(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 2.5;
+  [1, 2, 3, 4, 6].forEach((h, i) => {
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.value = freq * h;
+    const gain = audioCtx.createGain();
+    const amp = vol * 0.4 / (i * i + 1);
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(amp, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur / (1 + i * 0.4));
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + dur);
+  });
+}
+
+function playFlute(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 1.4;
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sine'; osc.frequency.value = freq;
+  const lfo = audioCtx.createOscillator();
+  lfo.frequency.value = 5.5;
+  const lfoGain = audioCtx.createGain();
+  lfoGain.gain.value = freq * 0.004;
+  lfo.connect(lfoGain).connect(osc.frequency);
+  lfo.start(now);
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(vol * 0.4, now + 0.04);
+  gain.gain.setValueAtTime(vol * 0.4, now + dur - 0.1);
+  gain.gain.linearRampToValueAtTime(0, now + dur);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + dur);
+  lfo.stop(now + dur);
+}
+
+function playBell(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 3;
+  const carrier = audioCtx.createOscillator();
+  carrier.frequency.value = freq;
+  const mod = audioCtx.createOscillator();
+  mod.frequency.value = freq * 3.5;
+  const modGain = audioCtx.createGain();
+  modGain.gain.setValueAtTime(freq * 2, now);
+  modGain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+  mod.connect(modGain).connect(carrier.frequency);
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(vol * 0.5, now + 0.005);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  carrier.connect(gain).connect(audioCtx.destination);
+  carrier.start(now); carrier.stop(now + dur);
+  mod.start(now); mod.stop(now + dur);
+}
+
+function playSynth(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 0.9;
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sawtooth'; osc.frequency.value = freq;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(freq * 10, now);
+  filter.frequency.exponentialRampToValueAtTime(freq * 2, now + 0.3);
+  filter.Q.value = 8;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(vol * 0.3, now + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  osc.connect(filter).connect(gain).connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + dur);
+}
+
+function playMarimba(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 0.8;
+  [[1, 1], [3.9, 0.35], [9.2, 0.12]].forEach(([ratio, amp]) => {
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sine'; osc.frequency.value = freq * ratio;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(vol * 0.6 * amp, now + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur / Math.sqrt(ratio));
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + dur);
+  });
+}
+
+function playOrgan(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 1.2;
+  [[1, 'sawtooth', 1], [0.5, 'sine', 0.5], [2, 'sine', 0.3]].forEach(([ratio, type, amp]) => {
+    const osc = audioCtx.createOscillator();
+    osc.type = type; osc.frequency.value = freq * ratio;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(vol * 0.25 * amp, now + 0.01);
+    gain.gain.setValueAtTime(vol * 0.25 * amp, now + dur - 0.1);
+    gain.gain.linearRampToValueAtTime(0, now + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + dur);
+  });
+}
+
+function playChiptune(freq, vol) {
+  const now = audioCtx.currentTime;
+  const dur = 0.5;
+  const osc = audioCtx.createOscillator();
+  osc.type = 'square'; osc.frequency.value = freq;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(vol * 0.25, now + 0.005);
+  gain.gain.setValueAtTime(vol * 0.25, now + dur - 0.05);
+  gain.gain.linearRampToValueAtTime(0, now + dur);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + dur);
+}
+
+const INSTRUMENTS = {
+  guitar:   { label: "🎸 Guitar (Karplus-Strong)", fn: playGuitar },
+  piano:    { label: "🎹 Piano",                   fn: playPiano },
+  flute:    { label: "🪈 Flute",                   fn: playFlute },
+  bell:     { label: "🔔 Bell",                    fn: playBell },
+  synth:    { label: "🎛 Synth Lead",              fn: playSynth },
+  marimba:  { label: "🪵 Marimba",                 fn: playMarimba },
+  organ:    { label: "🎼 Organ",                   fn: playOrgan },
+  chiptune: { label: "👾 Chiptune",                fn: playChiptune },
+};
+
+let currentInstrument = 'guitar';
+function playNote(freq, vol = 0.85) {
+  const inst = INSTRUMENTS[currentInstrument];
+  if (!inst) return;
+  try { inst.fn(freq, vol); } catch (e) { console.warn(e); }
+}
+
 // ============================================================
-// MUSICAL MAPPING — 5-note scale × 5 octaves ≈ 24 notes
+// SONGS
 // ============================================================
-const SCALE_SEMITONES = [0, 2, 3, 7, 8]; // C, D, Eb, G, Ab
+const NOTE_NAMES = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+function midiName(midi) {
+  return NOTE_NAMES[midi % 12] + (Math.floor(midi / 12) - 1);
+}
+
+const SONGS = {
+  none: { label: "— Free Play (no song) —", bpm: 0, notes: null },
+  dieWithASmile: {
+    label: "Die With A Smile", bpm: 96,
+    notes: [
+      { midi: 71, beats: 1 }, { midi: 74, beats: 1 }, { midi: 76, beats: 1.5 },
+      { midi: 74, beats: 0.5 }, { midi: 71, beats: 1 }, { midi: 69, beats: 1 },
+      { midi: 71, beats: 2 }, { midi: 74, beats: 1 }, { midi: 71, beats: 1 },
+      { midi: 69, beats: 1 }, { midi: 66, beats: 1 }, { midi: 69, beats: 2 },
+    ]
+  },
+  baby: {
+    label: "Baby (Justin Bieber)", bpm: 130,
+    notes: [
+      { midi: 64, beats: 0.5 }, { midi: 62, beats: 0.5 }, { midi: 62, beats: 0.5 },
+      { midi: 62, beats: 0.5 }, { midi: 64, beats: 0.5 }, { midi: 62, beats: 0.5 },
+      { midi: 59, beats: 1 }, { midi: 64, beats: 0.5 }, { midi: 64, beats: 0.5 },
+      { midi: 62, beats: 0.5 }, { midi: 59, beats: 1 },
+    ]
+  },
+  despacito: {
+    label: "Despacito", bpm: 89,
+    notes: [
+      { midi: 71, beats: 0.5 }, { midi: 71, beats: 0.5 }, { midi: 71, beats: 0.5 },
+      { midi: 69, beats: 0.5 }, { midi: 71, beats: 1 }, { midi: 74, beats: 1 },
+      { midi: 71, beats: 1 }, { midi: 69, beats: 1 }, { midi: 66, beats: 1 },
+      { midi: 69, beats: 2 },
+    ]
+  },
+  twinkle: {
+    label: "Twinkle Twinkle Little Star", bpm: 120,
+    notes: [
+      { midi: 60, beats: 1 }, { midi: 60, beats: 1 }, { midi: 67, beats: 1 }, { midi: 67, beats: 1 },
+      { midi: 69, beats: 1 }, { midi: 69, beats: 1 }, { midi: 67, beats: 2 },
+      { midi: 65, beats: 1 }, { midi: 65, beats: 1 }, { midi: 64, beats: 1 }, { midi: 64, beats: 1 },
+      { midi: 62, beats: 1 }, { midi: 62, beats: 1 }, { midi: 60, beats: 2 },
+    ]
+  },
+  furElise: {
+    label: "Für Elise", bpm: 120,
+    notes: [
+      { midi: 76, beats: 0.5 }, { midi: 75, beats: 0.5 }, { midi: 76, beats: 0.5 }, { midi: 75, beats: 0.5 },
+      { midi: 76, beats: 0.5 }, { midi: 71, beats: 0.5 }, { midi: 74, beats: 0.5 }, { midi: 72, beats: 0.5 },
+      { midi: 69, beats: 1.5 }, { midi: 60, beats: 0.5 }, { midi: 64, beats: 0.5 },
+      { midi: 69, beats: 0.5 }, { midi: 71, beats: 1 },
+    ]
+  },
+  maryHadALamb: {
+    label: "Mary Had a Little Lamb", bpm: 130,
+    notes: [
+      { midi: 64, beats: 1 }, { midi: 62, beats: 1 }, { midi: 60, beats: 1 }, { midi: 62, beats: 1 },
+      { midi: 64, beats: 1 }, { midi: 64, beats: 1 }, { midi: 64, beats: 2 },
+      { midi: 62, beats: 1 }, { midi: 62, beats: 1 }, { midi: 62, beats: 2 },
+      { midi: 64, beats: 1 }, { midi: 67, beats: 1 }, { midi: 67, beats: 2 },
+    ]
+  },
+  happyBirthday: {
+    label: "Happy Birthday", bpm: 130,
+    notes: [
+      { midi: 67, beats: 0.5 }, { midi: 67, beats: 0.5 }, { midi: 69, beats: 1 }, { midi: 67, beats: 1 },
+      { midi: 72, beats: 1 }, { midi: 71, beats: 2 },
+      { midi: 67, beats: 0.5 }, { midi: 67, beats: 0.5 }, { midi: 69, beats: 1 }, { midi: 67, beats: 1 },
+      { midi: 74, beats: 1 }, { midi: 72, beats: 2 },
+    ]
+  },
+};
+
+// ============================================================
+// SONG PLAYBACK
+// ============================================================
+let songTimer = null, songIndex = 0, songPlaying = false;
+let currentSongKey = 'none', currentSongNoteName = '', lastUserPluck = 0;
+
+const songBanner = document.getElementById('songBanner');
+const songSelect = document.getElementById('songSelect');
+const instrumentSelect = document.getElementById('instrumentSelect');
+const toastEl = document.getElementById('toast');
+
+function showToast(msg, ms = 2600) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => toastEl.classList.remove('show'), ms);
+}
+
+function currentSong() { return SONGS[currentSongKey]; }
+
+function scheduleSongNote() {
+  if (!songPlaying) return;
+  const song = currentSong();
+  if (!song || !song.notes) return;
+  const note = song.notes[songIndex % song.notes.length];
+  songIndex++;
+  const freq = 440 * Math.pow(2, (note.midi - 69) / 12);
+  currentSongNoteName = midiName(note.midi);
+  playNote(freq, 0.85);
+  songBanner.textContent = `🎵 ${song.label} — ${currentSongNoteName}`;
+  songBanner.style.display = 'block';
+  const beatMs = 60000 / song.bpm;
+  songTimer = setTimeout(scheduleSongNote, note.beats * beatMs);
+}
+
+function startSong(key) {
+  stopSong();
+  currentSongKey = key;
+  const song = currentSong();
+  if (!song || !song.notes) { songBanner.style.display = 'none'; return; }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  songPlaying = true;
+  songIndex = 0;
+  scheduleSongNote();
+}
+
+function stopSong() {
+  songPlaying = false;
+  if (songTimer) { clearTimeout(songTimer); songTimer = null; }
+  songBanner.style.display = 'none';
+}
+
+function forceAdvanceSong() {
+  if (!songPlaying) return;
+  if (songTimer) clearTimeout(songTimer);
+  scheduleSongNote();
+}
+
+// ============================================================
+// UI POPULATION
+// ============================================================
+Object.entries(INSTRUMENTS).forEach(([key, inst]) => {
+  const opt = document.createElement('option');
+  opt.value = key; opt.textContent = inst.label;
+  if (key === currentInstrument) opt.selected = true;
+  instrumentSelect.appendChild(opt);
+});
+Object.entries(SONGS).forEach(([key, song]) => {
+  const opt = document.createElement('option');
+  opt.value = key; opt.textContent = song.label;
+  if (key === 'none') opt.selected = true;
+  songSelect.appendChild(opt);
+});
+
+instrumentSelect.addEventListener('change', (e) => { currentInstrument = e.target.value; });
+songSelect.addEventListener('change', (e) => {
+  const key = e.target.value;
+  if (key === 'none') { stopSong(); currentSongKey = 'none'; }
+  else { startSong(key); }
+});
+
+// ============================================================
+// HAND TRACKING
+// ============================================================
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const hudEl = document.getElementById('hud');
+
+let handLandmarker = null, lastVideoTime = -1;
+const strings = [];
+const fingerHistory = new Map();
+let bothPinching = false, pinchMid = null;
+let lastHands = [];
+let lastFpsTime = performance.now(), frameCount = 0, currentFps = 0;
+let hudLines = [];
+
+const SCALE_SEMITONES = [0, 2, 3, 7, 8];
 const SCALE_NAMES = ['C', 'D', 'Eb', 'G', 'Ab'];
-const BASE_MIDI = 48; // C3
+const BASE_MIDI = 48;
 
 function lengthToNote(lengthNorm) {
   const clamped = Math.max(0, Math.min(1, lengthNorm));
@@ -101,30 +466,6 @@ function lengthToNote(lengthNorm) {
   return { freq, name: SCALE_NAMES[scaleIdx] + octave, midi };
 }
 
-// ============================================================
-// STATE
-// ============================================================
-const video = document.getElementById('video');
-const canvas = document.getElementById('canvas');
-const ctx = canvas.getContext('2d');
-const statusEl = document.getElementById('status');
-const hudEl = document.getElementById('hud');
-
-let handLandmarker = null;
-let lastVideoTime = -1;
-const strings = [];       // { x1,y1,x2,y2,freq,name,pluckedAt } in normalized coords
-const fingerHistory = new Map();
-let bothPinching = false;
-let pinchMid = null;
-let lastHands = [];
-let lastFpsTime = performance.now();
-let frameCount = 0;
-let currentFps = 0;
-let hudLines = [];
-
-// ============================================================
-// INIT
-// ============================================================
 async function initHandLandmarker() {
   const vision = await FilesetResolver.forVisionTasks(
     "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
@@ -134,19 +475,17 @@ async function initHandLandmarker() {
       modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
       delegate: "GPU",
     },
-    runningMode: "VIDEO",
-    numHands: 2,
+    runningMode: "VIDEO", numHands: 2,
     minHandDetectionConfidence: 0.5,
     minHandPresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
   });
-  statusEl.textContent = "MediaPipe ready — show your hands!";
+  statusEl.textContent = "Ready — show your hands!";
 }
 
 async function setupWebcam() {
   const stream = await navigator.mediaDevices.getUserMedia({
-    video: { width: 1280, height: 720, facingMode: 'user' },
-    audio: false,
+    video: { width: 1280, height: 720, facingMode: 'user' }, audio: false,
   });
   video.srcObject = stream;
   await video.play();
@@ -154,30 +493,19 @@ async function setupWebcam() {
   canvas.height = video.videoHeight || 720;
 }
 
-// ============================================================
-// GEOMETRY
-// ============================================================
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-
 function segIntersect(a, b, c, d) {
   const ccw = (p1, p2, p3) => (p3.y - p1.y) * (p2.x - p1.x) > (p2.y - p1.y) * (p3.x - p1.x);
   return ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d);
 }
 
-// ============================================================
-// MAIN LOOP
-// ============================================================
 function frame() {
-  if (!handLandmarker || video.readyState < 2) {
-    requestAnimationFrame(frame);
-    return;
-  }
+  if (!handLandmarker || video.readyState < 2) { requestAnimationFrame(frame); return; }
   frameCount++;
   const now = performance.now();
   if (now - lastFpsTime > 500) {
     currentFps = Math.round(frameCount * 1000 / (now - lastFpsTime));
-    frameCount = 0;
-    lastFpsTime = now;
+    frameCount = 0; lastFpsTime = now;
   }
   if (video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
@@ -188,15 +516,15 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-// ============================================================
-// HAND LOGIC
-// ============================================================
 function handleHands(results, now) {
   const hands = results.landmarks || [];
   lastHands = hands;
+  const songMode = currentSongKey !== 'none' && songPlaying;
 
   hudLines = [];
-  hudLines.push(`hands ${hands.length}  points ${hands.length * 21}  strings ${strings.length}  fps ${currentFps}`);
+  hudLines.push(`hands ${hands.length}  strings ${strings.length}  fps ${currentFps}`);
+  hudLines.push(`inst: ${INSTRUMENTS[currentInstrument].label}`);
+  hudLines.push(`mode: ${songMode ? 'SONG — ' + SONGS[currentSongKey].label : 'FREE PLAY'}`);
 
   const handData = hands.map((lm, idx) => {
     const thumb = lm[4], index = lm[8];
@@ -205,23 +533,17 @@ function handleHands(results, now) {
     const mid = { x: (thumb.x + index.x) / 2, y: (thumb.y + index.y) / 2 };
     return { lm, idx, gap, pinching, mid, wristX: lm[0].x };
   });
-
   handData.sort((a, b) => a.wristX - b.wristX);
 
   let pinchLeft = false, pinchRight = false;
   if (handData.length === 2) {
     pinchLeft = handData[0].pinching;
     pinchRight = handData[1].pinching;
-    if (pinchLeft) hudLines.push(`> fingers touch  gap ${handData[0].gap.toFixed(2)}  - pinch`);
-    if (pinchRight) hudLines.push(`> fingers touch  gap ${handData[1].gap.toFixed(2)}  - pinch`);
   }
 
   if (pinchLeft && pinchRight) {
     bothPinching = true;
-    pinchMid = {
-      left: { ...handData[0].mid },
-      right: { ...handData[1].mid },
-    };
+    pinchMid = { left: { ...handData[0].mid }, right: { ...handData[1].mid } };
   } else if (bothPinching) {
     bothPinching = false;
     if (pinchMid) {
@@ -231,20 +553,16 @@ function handleHands(results, now) {
         strings.push({
           x1: pinchMid.left.x, y1: pinchMid.left.y,
           x2: pinchMid.right.x, y2: pinchMid.right.y,
-          freq: note.freq, name: note.name,
-          pluckedAt: 0,
+          freq: note.freq, name: note.name, pluckedAt: 0,
         });
         if (strings.length > 8) strings.shift();
-        hudLines.push(`> string created  len ${lenNorm.toFixed(2)}  note ${note.name}`);
       }
     }
     pinchMid = null;
   }
 
-  // Fingertip crossing detection
   handData.forEach((h) => {
-    const tips = [4, 8, 12, 16, 20];
-    tips.forEach((tipIdx) => {
+    [4, 8, 12, 16, 20].forEach((tipIdx) => {
       const tip = h.lm[tipIdx];
       const key = `${h.idx}-${tipIdx}`;
       const prev = fingerHistory.get(key);
@@ -256,9 +574,17 @@ function handleHands(results, now) {
             const dt = Math.max(1, now - prev.t);
             const pxPerSec = Math.round(dist(prev, tip) * canvas.width / (dt / 1000));
             const volume = Math.min(1, 0.4 + pxPerSec / 3000);
-            playPluck(str.freq, volume);
+            if (songMode) {
+              if (now - lastUserPluck > 220) {
+                lastUserPluck = now;
+                forceAdvanceSong();
+                hudLines.push(`> flick → song: ${currentSongNoteName}`);
+              }
+            } else {
+              playNote(str.freq, volume);
+              hudLines.push(`> flick → ${str.name}  vol ${volume.toFixed(2)}`);
+            }
             str.pluckedAt = now;
-            hudLines.push(`> flick ${pxPerSec} px/s  - play ${str.name}`);
           }
         });
       }
@@ -266,10 +592,7 @@ function handleHands(results, now) {
     });
   });
 
-  fingerHistory.forEach((v, k) => {
-    if (now - v.t > 600) fingerHistory.delete(k);
-  });
-
+  fingerHistory.forEach((v, k) => { if (now - v.t > 600) fingerHistory.delete(k); });
   hudEl.innerHTML = hudLines.join('<br>');
 }
 
@@ -283,24 +606,29 @@ function render() {
   ctx.restore();
 
   const now = performance.now();
+  const songMode = currentSongKey !== 'none' && songPlaying;
 
   strings.forEach((str) => {
     const x1 = (1 - str.x1) * canvas.width;
     const y1 = str.y1 * canvas.height;
     const x2 = (1 - str.x2) * canvas.width;
     const y2 = str.y2 * canvas.height;
-
     const age = now - str.pluckedAt;
     const glow = age < 250 ? 1 - age / 250 : 0;
 
     const grad = ctx.createLinearGradient(x1, y1, x2, y2);
-    grad.addColorStop(0, `rgba(255,180,220,${0.7 + glow * 0.3})`);
-    grad.addColorStop(0.5, `rgba(255,255,200,${0.7 + glow * 0.3})`);
-    grad.addColorStop(1, `rgba(200,220,255,${0.7 + glow * 0.3})`);
+    if (songMode) {
+      grad.addColorStop(0, `rgba(255,213,79,${0.7 + glow * 0.3})`);
+      grad.addColorStop(0.5, `rgba(255,235,150,${0.7 + glow * 0.3})`);
+      grad.addColorStop(1, `rgba(255,180,79,${0.7 + glow * 0.3})`);
+    } else {
+      grad.addColorStop(0, `rgba(255,180,220,${0.7 + glow * 0.3})`);
+      grad.addColorStop(0.5, `rgba(255,255,200,${0.7 + glow * 0.3})`);
+      grad.addColorStop(1, `rgba(200,220,255,${0.7 + glow * 0.3})`);
+    }
 
     ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
+    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
     ctx.strokeStyle = grad;
     ctx.lineWidth = 3 + glow * 5;
     ctx.shadowColor = glow > 0 ? 'rgba(255,255,150,0.9)' : 'rgba(255,200,220,0.6)';
@@ -312,12 +640,11 @@ function render() {
     drawArrow(x1, y1, x2, y2);
     drawArrow(x2, y2, x1, y1);
 
-    const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2;
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
     ctx.font = 'bold 14px monospace';
     ctx.fillStyle = `rgba(255,255,255,${0.6 + glow * 0.4})`;
     ctx.textAlign = 'center';
-    ctx.fillText(str.name, mx, my - 10);
+    ctx.fillText(songMode ? (currentSongNoteName || '♪') : str.name, mx, my - 10);
   });
 
   if (bothPinching && pinchMid) {
@@ -326,8 +653,7 @@ function render() {
     const x2 = (1 - pinchMid.right.x) * canvas.width;
     const y2 = pinchMid.right.y * canvas.height;
     ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
+    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
     ctx.strokeStyle = 'rgba(255,255,255,0.5)';
     ctx.lineWidth = 2;
     ctx.setLineDash([8, 8]);
@@ -337,10 +663,8 @@ function render() {
 
   lastHands.forEach((landmarks) => {
     const connections = [
-      [0,1],[1,2],[2,3],[3,4],
-      [0,5],[5,6],[6,7],[7,8],
-      [5,9],[9,10],[10,11],[11,12],
-      [9,13],[13,14],[14,15],[15,16],
+      [0,1],[1,2],[2,3],[3,4], [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12], [9,13],[13,14],[14,15],[15,16],
       [13,17],[17,18],[18,19],[19,20],
     ];
     ctx.strokeStyle = 'rgba(255,60,60,0.85)';
@@ -357,11 +681,8 @@ function render() {
       const y = lm.y * canvas.height;
       ctx.beginPath();
       ctx.arc(x, y, 3, 0, Math.PI * 2);
-      ctx.fillStyle = '#00ff00';
-      ctx.fill();
-      ctx.strokeStyle = '#000';
-      ctx.lineWidth = 0.5;
-      ctx.stroke();
+      ctx.fillStyle = '#00ff00'; ctx.fill();
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 0.5; ctx.stroke();
     });
   });
 }
@@ -373,11 +694,8 @@ function drawArrow(tipX, tipY, otherX, otherY) {
   const w1y = tipY + Math.sin(outward + 2.7) * size;
   const w2x = tipX + Math.cos(outward - 2.7) * size;
   const w2y = tipY + Math.sin(outward - 2.7) * size;
-
   ctx.beginPath();
-  ctx.moveTo(w1x, w1y);
-  ctx.lineTo(tipX, tipY);
-  ctx.lineTo(w2x, w2y);
+  ctx.moveTo(w1x, w1y); ctx.lineTo(tipX, tipY); ctx.lineTo(w2x, w2y);
   ctx.strokeStyle = 'rgba(255,255,255,0.9)';
   ctx.lineWidth = 2;
   ctx.shadowColor = 'rgba(255,255,255,0.6)';
@@ -387,22 +705,70 @@ function drawArrow(tipX, tipY, otherX, otherY) {
 }
 
 // ============================================================
-// DOWNLOAD HANDLER — saves the running page as an HTML file
+// DOWNLOAD — robust, with fallbacks
 // ============================================================
-document.getElementById('downloadBtn').addEventListener('click', () => {
-  const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
-  const blob = new Blob([html], { type: 'text/html' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'ar-theremin.html';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-});
+async function getSourceHTML() {
+  // 1) Try fetching the served file — exact original bytes
+  try {
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      const res = await fetch(location.href, { cache: 'no-store' });
+      if (res.ok) {
+        const txt = await res.text();
+        if (txt.includes('<html') || txt.includes('<!DOCTYPE')) return txt;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  // 2) Fall back to the pristine DOM snapshot captured at module load
+  return ORIGINAL_HTML;
+}
 
-// Unlock audio on first user gesture
+async function downloadHTML() {
+  const html = await getSourceHTML();
+  try {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ar-theremin-instruments.html';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 800);
+    showToast('✅ Download started — check your Downloads folder.');
+  } catch (err) {
+    console.warn('Download blocked:', err);
+    // Fallback 1: clipboard
+    try {
+      await navigator.clipboard.writeText(html);
+      showToast('⚠ Download blocked — HTML copied to clipboard. Paste into a text editor and save as .html', 5000);
+      return;
+    } catch (e2) { /* ignore */ }
+    // Fallback 2: open in new tab
+    openInNewTab(html);
+  }
+}
+
+function openInNewTab(html) {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, '_blank');
+  if (w) showToast('📄 Opened in new tab — press Ctrl+S (or Cmd+S) to save.', 5000);
+  else showToast('❌ Popup blocked. Use 📋 Copy HTML button instead.', 5000);
+}
+
+async function copyHTML() {
+  const html = await getSourceHTML();
+  try {
+    await navigator.clipboard.writeText(html);
+    showToast('✅ HTML copied to clipboard! Paste into a text editor and save as ar-theremin-instruments.html', 5000);
+  } catch (e) {
+    showToast('❌ Clipboard blocked. Use Download button or open in new tab.', 4000);
+  }
+}
+
+document.getElementById('downloadBtn').addEventListener('click', downloadHTML);
+document.getElementById('copyBtn').addEventListener('click', copyHTML);
+
 ['click', 'touchstart', 'keydown'].forEach((ev) => {
   document.addEventListener(ev, () => {
     if (audioCtx.state === 'suspended') audioCtx.resume();
@@ -422,5 +788,5 @@ start().catch((err) => {
   statusEl.textContent = 'Error: ' + err.message;
 });
 </script>
-
-</body></html>
+</body>
+</html>
