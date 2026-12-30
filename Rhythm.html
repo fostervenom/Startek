@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hand Rhythm Game</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:system-ui,sans-serif}
+  #video{display:none}
+  #canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;top:12px;left:12px;background:rgba(0,0,0,.7);padding:10px 14px;border-radius:10px;font-size:13px;line-height:1.5;z-index:10;min-width:210px;border:1px solid rgba(255,255,255,.15)}
+  #hud b{color:#ffd54f}
+  #topright{position:fixed;top:12px;right:12px;z-index:100;display:flex;gap:8px}
+  #topright button{background:#1a73e8;color:#fff;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:13px}
+  #topright button:hover{background:#1557b0}
+  #restartBtn{position:fixed;bottom:12px;left:12px;z-index:10;background:#333;color:#fff;border:1px solid #555;padding:8px 14px;border-radius:6px;cursor:pointer;font-size:13px}
+  #restartBtn:hover{background:#444}
+  #overlay{position:fixed;inset:0;background:rgba(0,0,0,.86);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:50;text-align:center;padding:24px}
+  #overlay h1{margin:0 0 10px;font-size:32px}
+  #overlay p{color:#ccc;max-width:620px;line-height:1.55;font-size:14px}
+  #startBtn{margin-top:22px;padding:14px 38px;font-size:18px;background:#1a73e8;color:#fff;border:none;border-radius:10px;cursor:pointer}
+  #startBtn:disabled{background:#444;cursor:not-allowed}
+  #status{margin-top:12px;color:#0f0;font-family:monospace;font-size:12px}
+  #toast{position:fixed;top:70px;left:50%;transform:translateX(-50%);background:rgba(20,20,20,.95);padding:10px 18px;border-radius:8px;font-size:13px;z-index:200;opacity:0;transition:.3s;pointer-events:none;max-width:80vw;text-align:center;border:1px solid rgba(255,255,255,.2)}
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+<video id="video" playsinline></video>
+<canvas id="canvas"></canvas>
+
+<div id="hud"></div>
+<button id="restartBtn">⟳ Restart</button>
+<div id="topright">
+  <button id="downloadBtn">⬇ Download HTML</button>
+  <button id="copyBtn">📋 Copy HTML</button>
+</div>
+
+<div id="overlay">
+  <h1>🎯 Hand Rhythm Game</h1>
+  <p>
+    A target appears with a shrinking golden ring.<br>
+    When the ring meets the target, <b>touch the target with any fingertip</b>.<br>
+    Timing is scored: <b>PERFECT / GREAT / GOOD</b>. Missed targets break your combo.<br>
+    The kick drum marks every beat — play along with it.
+  </p>
+  <button id="startBtn" disabled>Start</button>
+  <div id="status">Loading camera & MediaPipe…</div>
+</div>
+
+<div id="toast"></div>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const ORIGINAL_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
+// ------------------------------------------------------------
+// DOM
+// ------------------------------------------------------------
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const hudEl = document.getElementById('hud');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+const statusEl = document.getElementById('status');
+const restartBtn = document.getElementById('restartBtn');
+const toastEl = document.getElementById('toast');
+
+function showToast(msg, ms=2600){
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(()=>toastEl.classList.remove('show'), ms);
+}
+
+// ------------------------------------------------------------
+// Audio
+// ------------------------------------------------------------
+let audioCtx = null, masterGain = null, noiseBuffer = null;
+
+function initAudio(){
+  if(!audioCtx){
+    audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.8;
+    masterGain.connect(audioCtx.destination);
+  }
+  if(audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function getNoise(){
+  if(!noiseBuffer){
+    const sr = audioCtx.sampleRate;
+    const len = sr * 0.5;
+    noiseBuffer = audioCtx.createBuffer(1, len, sr);
+    const d = noiseBuffer.getChannelData(0);
+    for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
+  }
+  return noiseBuffer;
+}
+
+function playTone(freq, dur=0.12, type='sine', vol=0.2){
+  if(!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+  g.gain.setValueAtTime(vol, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  osc.connect(g).connect(masterGain);
+  osc.start(now);
+  osc.stop(now + dur + 0.02);
+}
+
+function playHitSound(name){
+  const f = name === 'PERFECT' ? 1320 : name === 'GREAT' ? 990 : 660;
+  playTone(f, 0.12, 'sine', 0.18);
+  playTone(f * 1.5, 0.1, 'triangle', 0.08);
+}
+
+function playMissSound(){
+  playTone(120, 0.2, 'sawtooth', 0.12);
+}
+
+// ------------------------------------------------------------
+// Game constants & state
+// ------------------------------------------------------------
+const BPM = 90;
+const BEAT = 60 / BPM;             // seconds per beat
+const TARGET_INTERVAL_BEATS = 2;   // target every 2 beats
+const SPAWN_LEAD = 1.0;            // target appears 1s before beat
+const HIT_WINDOW = 0.35;           // ±350ms
+
+let handLandmarker = null;
+let lastVideoTime = -1;
+let lastHands = [];
+let running = false;
+
+let startTime = 0;                 // audioCtx time of beat 0
+let nextBeatToSchedule = 0;
+let nextTargetBeatIndex = 2;       // first target on beat 2
+let activeTarget = null;
+
+let score = 0, combo = 0, maxCombo = 0, hits = 0, misses = 0;
+let floatingTexts = [];
+let lastFrameTime = performance.now();
+
+function mapPoint(lm){
+  return { x: (1 - lm.x) * canvas.width, y: lm.y * canvas.height };
+}
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+
+// ------------------------------------------------------------
+// Audio beat scheduler
+// ------------------------------------------------------------
+function scheduleBeat(time, beatIndex){
+  // Kick
+  {
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(150, time);
+    osc.frequency.exponentialRampToValueAtTime(45, time + 0.12);
+    g.gain.setValueAtTime(0.7, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
+    osc.connect(g).connect(masterGain);
+    osc.start(time);
+    osc.stop(time + 0.3);
+  }
+  // Hi-hat every beat
+  {
+    const n = audioCtx.createBufferSource();
+    n.buffer = getNoise();
+    const hp = audioCtx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 7000;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.12, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
+    n.connect(hp).connect(g).connect(masterGain);
+    n.start(time);
+    n.stop(time + 0.06);
+  }
+  // Snare on 2 and 4 of each 4-beat bar
+  if(beatIndex % 4 === 1 || beatIndex % 4 === 3){
+    const n = audioCtx.createBufferSource();
+    n.buffer = getNoise();
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 1800; bp.Q.value = 0.8;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.25, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+    n.connect(bp).connect(g).connect(masterGain);
+    n.start(time);
+    n.stop(time + 0.18);
+  }
+}
+
+function scheduleUpcomingBeats(now){
+  if(!running) return;
+  while(startTime + nextBeatToSchedule * BEAT < now + 0.2){
+    scheduleBeat(startTime + nextBeatToSchedule * BEAT, nextBeatToSchedule);
+    nextBeatToSchedule++;
+  }
+}
+
+// ------------------------------------------------------------
+// Game loop logic
+// ------------------------------------------------------------
+function updateGame(){
+  if(!running || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  scheduleUpcomingBeats(now);
+
+  // Spawn target
+  if(!activeTarget){
+    const bt = startTime + nextTargetBeatIndex * BEAT;
+    if(now >= bt - SPAWN_LEAD){
+      const marginX = canvas.width * 0.2;
+      const marginY = canvas.height * 0.22;
+      const radius = Math.min(canvas.width, canvas.height) * 0.11;
+      activeTarget = {
+        x: marginX + Math.random() * (canvas.width - 2*marginX),
+        y: marginY + Math.random() * (canvas.height - 2*marginY),
+        beatTime: bt,
+        beatIndex: nextTargetBeatIndex,
+        radius
+      };
+    }
+  }
+
+  // Miss check
+  if(activeTarget && now > activeTarget.beatTime + HIT_WINDOW){
+    misses++;
+    combo = 0;
+    playMissSound();
+    floatingTexts.push({
+      x: activeTarget.x, y: activeTarget.y,
+      text: 'MISS', color: '#ff5252',
+      created: performance.now()
+    });
+    nextTargetBeatIndex = activeTarget.beatIndex + TARGET_INTERVAL_BEATS;
+    activeTarget = null;
+  }
+
+  // Prune floating texts
+  floatingTexts = floatingTexts.filter(ft => performance.now() - ft.created < 900);
+}
+
+// ------------------------------------------------------------
+// Hand detection -> hit test
+// ------------------------------------------------------------
+function processHands(results){
+  lastHands = results.landmarks || [];
+  if(!running || !activeTarget || !audioCtx) return;
+
+  const now = audioCtx.currentTime;
+  if(now < activeTarget.beatTime - HIT_WINDOW || now > activeTarget.beatTime + HIT_WINDOW) return;
+
+  for(const landmarks of lastHands){
+    for(const idx of [4, 8, 12, 16, 20]){
+      const tip = mapPoint(landmarks[idx]);
+      if(dist(tip, activeTarget) < activeTarget.radius * 0.95){
+        const delta = now - activeTarget.beatTime;
+        const abs = Math.abs(delta);
+        let q;
+        if(abs <= 0.08) q = { name: 'PERFECT', score: 100, color: '#ffd54f' };
+        else if(abs <= 0.18) q = { name: 'GREAT', score: 75, color: '#81c784' };
+        else q = { name: 'GOOD', score: 50, color: '#64b5f6' };
+
+        score += q.score;
+        combo++;
+        maxCombo = Math.max(maxCombo, combo);
+        hits++;
+
+        playHitSound(q.name);
+        floatingTexts.push({
+          x: activeTarget.x, y: activeTarget.y,
+          text: q.name, color: q.color,
+          created: performance.now(),
+          delta
+        });
+
+        nextTargetBeatIndex = activeTarget.beatIndex + TARGET_INTERVAL_BEATS;
+        activeTarget = null;
+        return;
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// Rendering
+// ------------------------------------------------------------
+function render(){
+  ctx.save();
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
+  ctx.restore();
+
+  const perfNow = performance.now();
+
+  // Beat pulse border
+  if(running && audioCtx && audioCtx.currentTime >= startTime){
+    const phase = ((audioCtx.currentTime - startTime) / BEAT) % 1;
+    const pulse = 1 - phase;
+    ctx.strokeStyle = `rgba(255,213,79,${0.08 + pulse * 0.18})`;
+    ctx.lineWidth = 18;
+    ctx.strokeRect(9, 9, canvas.width - 18, canvas.height - 18);
+  }
+
+  // Target
+  if(activeTarget){
+    const t = audioCtx ? audioCtx.currentTime : 0;
+    const prog = Math.max(0, (activeTarget.beatTime - t) / SPAWN_LEAD);
+    const ringR = activeTarget.radius * (1 + 2.5 * prog);
+    const inWindow = Math.abs(t - activeTarget.beatTime) <= HIT_WINDOW;
+
+    // Target body
+    ctx.beginPath();
+    ctx.arc(activeTarget.x, activeTarget.y, activeTarget.radius, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fill();
+    ctx.strokeStyle = inWindow ? '#81c784' : '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Shrinking beat ring
+    ctx.beginPath();
+    ctx.arc(activeTarget.x, activeTarget.y, ringR, 0, Math.PI*2);
+    ctx.strokeStyle = inWindow ? '#81c784' : 'rgba(255,213,79,0.95)';
+    ctx.lineWidth = 5;
+    ctx.shadowColor = inWindow ? '#81c784' : '#ffd54f';
+    ctx.shadowBlur = 18;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Center dot
+    ctx.beginPath();
+    ctx.arc(activeTarget.x, activeTarget.y, 6, 0, Math.PI*2);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+  }
+
+  // Floating texts
+  for(const ft of floatingTexts){
+    const age = perfNow - ft.created;
+    const alpha = Math.max(0, 1 - age / 900);
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = ft.color;
+    ctx.shadowColor = ft.color;
+    ctx.shadowBlur = 14;
+    ctx.fillText(ft.text, ft.x, ft.y - age * 0.06);
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+  }
+
+  // Hand skeleton + fingertip cursors
+  lastHands.forEach(landmarks => {
+    const connections = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20]
+    ];
+    ctx.strokeStyle = 'rgba(255,60,60,0.45)';
+    ctx.lineWidth = 2;
+    connections.forEach(([a,b]) => {
+      const p1 = mapPoint(landmarks[a]);
+      const p2 = mapPoint(landmarks[b]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    });
+
+    [4,8,12,16,20].forEach(idx => {
+      const p = mapPoint(landmarks[idx]);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 9, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(0,255,180,0.85)';
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    });
+  });
+
+  // HUD
+  const total = hits + misses;
+  const acc = total ? Math.round(100 * hits / total) : 100;
+  hudEl.innerHTML =
+    `SCORE <b>${score}</b><br>` +
+    `COMBO <b>${combo}</b> · max ${maxCombo}<br>` +
+    `ACCURACY <b>${acc}%</b><br>` +
+    `HITS ${hits} · MISS ${misses}<br>` +
+    `BPM ${BPM}`;
+}
+
+// ------------------------------------------------------------
+// Main frame
+// ------------------------------------------------------------
+function frame(){
+  if(!handLandmarker || video.readyState < 2){
+    requestAnimationFrame(frame);
+    return;
+  }
+  if(video.currentTime !== lastVideoTime){
+    lastVideoTime = video.currentTime;
+    const results = handLandmarker.detectForVideo(video, performance.now());
+    processHands(results);
+  }
+  updateGame();
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ------------------------------------------------------------
+// Init
+// ------------------------------------------------------------
+async function initHandLandmarker(){
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+  handLandmarker = await HandLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate: "GPU"
+    },
+    runningMode: "VIDEO",
+    numHands: 2,
+    minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+}
+
+async function setupWebcam(){
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: 1280, height: 720, facingMode: 'user' },
+    audio: false
+  });
+  video.srcObject = stream;
+  await video.play();
+  canvas.width = video.videoWidth || 1280;
+  canvas.height = video.videoHeight || 720;
+}
+
+function resetGame(){
+  if(!audioCtx) initAudio();
+  if(audioCtx.state === 'suspended') audioCtx.resume();
+
+  score = 0; combo = 0; maxCombo = 0; hits = 0; misses = 0;
+  floatingTexts = [];
+  activeTarget = null;
+  nextBeatToSchedule = 0;
+  nextTargetBeatIndex = 2;
+  startTime = audioCtx.currentTime + 1.0;
+  running = true;
+  overlay.style.display = 'none';
+}
+
+startBtn.addEventListener('click', () => {
+  initAudio();
+  resetGame();
+});
+restartBtn.addEventListener('click', resetGame);
+
+// ------------------------------------------------------------
+// Download / copy
+// ------------------------------------------------------------
+async function getSourceHTML(){
+  try {
+    if(location.protocol === 'http:' || location.protocol === 'https:'){
+      const res = await fetch(location.href, { cache: 'no-store' });
+      if(res.ok){
+        const txt = await res.text();
+        if(txt.includes('<html') || txt.includes('<!DOCTYPE')) return txt;
+      }
+    }
+  } catch(e){}
+  return ORIGINAL_HTML;
+}
+
+async function downloadHTML(){
+  const html = await getSourceHTML();
+  try {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'rhythm-game.html';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(()=>{ document.body.removeChild(a); URL.revokeObjectURL(url); }, 800);
+    showToast('✅ Download started — check Downloads.');
+  } catch(err){
+    try {
+      await navigator.clipboard.writeText(html);
+      showToast('⚠ Download blocked — HTML copied to clipboard.', 4500);
+    } catch(e2){
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const w = window.open(url, '_blank');
+      if(w) showToast('📄 Opened in new tab — Ctrl+S / Cmd+S to save.', 4500);
+      else showToast('❌ Blocked. Use Copy HTML.', 4500);
+    }
+  }
+}
+
+async function copyHTML(){
+  const html = await getSourceHTML();
+  try {
+    await navigator.clipboard.writeText(html);
+    showToast('✅ HTML copied. Paste into a text editor and save as rhythm-game.html', 5000);
+  } catch(e){
+    showToast('❌ Clipboard blocked. Use Download HTML.', 4000);
+  }
+}
+
+document.getElementById('downloadBtn').addEventListener('click', downloadHTML);
+document.getElementById('copyBtn').addEventListener('click', copyHTML);
+
+// ------------------------------------------------------------
+// Boot
+// ------------------------------------------------------------
+(async function start(){
+  try {
+    await setupWebcam();
+    await initHandLandmarker();
+    statusEl.textContent = 'Ready — click Start';
+    startBtn.disabled = false;
+    requestAnimationFrame(frame);
+  } catch(err){
+    console.error(err);
+    statusEl.textContent = 'Error: ' + err.message;
+  }
+})();
+</script>
+</body>
+</html>

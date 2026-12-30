@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air Whiteboard / Presenter</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:system-ui,sans-serif}
+  #video{display:none}
+  #canvas{display:block;width:100vw;height:100vh}
+  #toolbar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:20;display:flex;gap:6px;flex-wrap:wrap;justify-content:center;background:rgba(0,0,0,.75);backdrop-filter:blur(8px);padding:8px 10px;border-radius:12px;border:1px solid rgba(255,255,255,.15);max-width:92vw}
+  #toolbar button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.2);padding:8px 12px;border-radius:7px;cursor:pointer;font-size:13px;white-space:nowrap}
+  #toolbar button:hover{background:rgba(255,255,255,.18)}
+  #toolbar button.active{background:#1a73e8;border-color:#1a73e8}
+  #topright{position:fixed;top:12px;right:12px;z-index:100;display:flex;gap:8px}
+  #topright button{background:#1a73e8;color:#fff;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:12px}
+  #topright button:hover{background:#1557b0}
+  #hint{position:fixed;bottom:12px;left:12px;background:rgba(0,0,0,.7);padding:8px 12px;border-radius:8px;font-size:12px;color:#ccc;z-index:10;border:1px solid rgba(255,255,255,.12)}
+  #toast{position:fixed;top:80px;left:50%;transform:translateX(-50%);background:rgba(20,20,20,.95);padding:10px 18px;border-radius:8px;font-size:13px;z-index:200;opacity:0;transition:.3s;pointer-events:none;max-width:80vw;text-align:center;border:1px solid rgba(255,255,255,.2)}
+  #toast.show{opacity:1}
+  #fileInput{display:none}
+</style>
+</head>
+<body>
+<video id="video" playsinline></video>
+<canvas id="canvas"></canvas>
+
+<div id="toolbar">
+  <button data-mode="draw" class="active">🖊 Draw</button>
+  <button data-mode="select">🖱 Select</button>
+  <button data-mode="erase">🧽 Erase</button>
+  <button data-mode="laser">🔴 Laser</button>
+  <button id="uploadBtn">📷 Upload Image</button>
+  <button id="undoBtn">↩ Undo</button>
+  <button id="clearBtn">🗑 Clear</button>
+  <button id="saveBtn">💾 Save PNG</button>
+</div>
+
+<div id="topright">
+  <button id="downloadBtn">⬇ Download HTML</button>
+  <button id="copyBtn">📋 Copy HTML</button>
+</div>
+
+<div id="hint"></div>
+<div id="toast"></div>
+<input type="file" id="fileInput" accept="image/*" multiple>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const ORIGINAL_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
+// ------------------------------------------------------------
+// DOM
+// ------------------------------------------------------------
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const hintEl = document.getElementById('hint');
+const toastEl = document.getElementById('toast');
+const fileInput = document.getElementById('fileInput');
+
+function showToast(msg, ms=2600){
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(()=>toastEl.classList.remove('show'), ms);
+}
+
+// ------------------------------------------------------------
+// State
+// ------------------------------------------------------------
+const state = {
+  mode: 'draw',
+  images: [],
+  strokes: [],
+  history: [],
+  selectedImage: null,
+  activeManipulation: null,
+  handSlots: [
+    { prevPinching: false, activeStroke: null },
+    { prevPinching: false, activeStroke: null }
+  ],
+  handData: [],
+  laserTrails: [[], []]
+};
+
+const PINCH_RATIO = 0.055; // of min canvas dimension
+const HANDLE_RADIUS = 30;
+const ERASE_RADIUS = 38;
+
+function mapPoint(lm){
+  return { x: (1 - lm.x) * canvas.width, y: lm.y * canvas.height };
+}
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+// ------------------------------------------------------------
+// Mode handling
+// ------------------------------------------------------------
+const modeButtons = document.querySelectorAll('[data-mode]');
+const hints = {
+  draw: 'Draw: pinch thumb + index and move your hand to draw.',
+  select: 'Select: pinch an image to drag. Pinch a corner handle to resize.',
+  erase: 'Erase: move your fingertip over strokes to remove them.',
+  laser: 'Laser: point with your index finger.'
+};
+
+function setMode(m){
+  state.mode = m;
+  state.activeManipulation = null;
+  if(m !== 'select') state.selectedImage = null;
+  if(m !== 'draw'){
+    state.handSlots.forEach(s => { s.activeStroke = null; });
+  }
+  modeButtons.forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+  hintEl.textContent = hints[m] || '';
+}
+
+modeButtons.forEach(btn => {
+  btn.addEventListener('click', () => setMode(btn.dataset.mode));
+});
+setMode('draw');
+
+// ------------------------------------------------------------
+// Image helpers
+// ------------------------------------------------------------
+function cornersOf(im){
+  return [
+    { x: im.x, y: im.y },
+    { x: im.x + im.w, y: im.y },
+    { x: im.x + im.w, y: im.y + im.h },
+    { x: im.x, y: im.y + im.h }
+  ];
+}
+
+function selectImage(im){
+  if(state.selectedImage === im) return;
+  const idx = state.images.indexOf(im);
+  if(idx >= 0){
+    state.images.splice(idx, 1);
+    state.images.push(im);
+  }
+  state.selectedImage = im;
+}
+
+function findTarget(p){
+  // Corners first (topmost images)
+  for(let i = state.images.length - 1; i >= 0; i--){
+    const im = state.images[i];
+    const cs = cornersOf(im);
+    for(let c = 0; c < 4; c++){
+      if(dist(p, cs[c]) < HANDLE_RADIUS){
+        return { image: im, type: 'resize', corner: c, corners: cs };
+      }
+    }
+  }
+  // Inside image
+  for(let i = state.images.length - 1; i >= 0; i--){
+    const im = state.images[i];
+    if(p.x >= im.x && p.x <= im.x + im.w && p.y >= im.y && p.y <= im.y + im.h){
+      return { image: im, type: 'drag' };
+    }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------
+// Pinch gestures
+// ------------------------------------------------------------
+function onPinchStart(slot, h){
+  const st = state.handSlots[slot];
+
+  if(state.mode === 'draw'){
+    st.activeStroke = {
+      points: [{ ...h.indexTip }],
+      color: '#ffffff',
+      width: 4
+    };
+    return;
+  }
+
+  if(state.mode === 'select'){
+    if(state.activeManipulation) return;
+    const target = findTarget(h.pinchPoint);
+    if(!target){
+      state.selectedImage = null;
+      return;
+    }
+    selectImage(target.image);
+
+    if(target.type === 'drag'){
+      state.activeManipulation = {
+        slot,
+        image: target.image,
+        type: 'drag',
+        startPointer: { ...h.pinchPoint },
+        startX: target.image.x,
+        startY: target.image.y
+      };
+    } else {
+      const opposite = [2, 3, 0, 1][target.corner];
+      const anchor = target.corners[opposite];
+      state.activeManipulation = {
+        slot,
+        image: target.image,
+        type: 'resize',
+        corner: target.corner,
+        anchor: { ...anchor },
+        startW: target.image.w,
+        startH: target.image.h,
+        startPointer: { ...h.pinchPoint }
+      };
+    }
+  }
+}
+
+function onPinchMove(slot, h){
+  const st = state.handSlots[slot];
+
+  if(state.mode === 'draw' && st.activeStroke){
+    const pts = st.activeStroke.points;
+    const last = pts[pts.length - 1];
+    if(!last || dist(last, h.indexTip) > 2){
+      pts.push({ ...h.indexTip });
+    }
+    return;
+  }
+
+  if(state.mode === 'select' && state.activeManipulation && state.activeManipulation.slot === slot){
+    const man = state.activeManipulation;
+    const p = h.pinchPoint;
+
+    if(man.type === 'drag'){
+      man.image.x = man.startX + (p.x - man.startPointer.x);
+      man.image.y = man.startY + (p.y - man.startPointer.y);
+    } else if(man.type === 'resize'){
+      const dx = Math.abs(p.x - man.anchor.x);
+      const dy = Math.abs(p.y - man.anchor.y);
+      const scaleW = dx / man.startW;
+      const scaleH = dy / man.startH;
+      let scale = Math.max(scaleW, scaleH);
+      const minScale = Math.max(40 / man.startW, 40 / man.startH);
+      scale = Math.max(scale, minScale);
+
+      const newW = man.startW * scale;
+      const newH = man.startH * scale;
+      let x, y;
+
+      switch(man.corner){
+        case 0: // top-left, anchor bottom-right
+          x = man.anchor.x - newW;
+          y = man.anchor.y - newH;
+          break;
+        case 1: // top-right, anchor bottom-left
+          x = man.anchor.x;
+          y = man.anchor.y - newH;
+          break;
+        case 2: // bottom-right, anchor top-left
+          x = man.anchor.x;
+          y = man.anchor.y;
+          break;
+        case 3: // bottom-left, anchor top-right
+          x = man.anchor.x - newW;
+          y = man.anchor.y;
+          break;
+      }
+
+      man.image.x = x;
+      man.image.y = y;
+      man.image.w = newW;
+      man.image.h = newH;
+    }
+  }
+}
+
+function onPinchEnd(slot){
+  const st = state.handSlots[slot];
+
+  if(state.mode === 'draw' && st.activeStroke){
+    if(st.activeStroke.points.length >= 2){
+      state.strokes.push(st.activeStroke);
+      state.history.push({ type: 'stroke', stroke: st.activeStroke });
+    }
+    st.activeStroke = null;
+  }
+
+  if(state.mode === 'select' && state.activeManipulation && state.activeManipulation.slot === slot){
+    state.activeManipulation = null;
+  }
+}
+
+// ------------------------------------------------------------
+// Erase
+// ------------------------------------------------------------
+function eraseAt(p){
+  const R = ERASE_RADIUS;
+  for(let i = state.strokes.length - 1; i >= 0; i--){
+    const s = state.strokes[i];
+    if(s.points.some(pt => dist(pt, p) < R)){
+      state.strokes.splice(i, 1);
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// Hand processing
+// ------------------------------------------------------------
+function processHands(results){
+  const raw = results.landmarks || [];
+  const W = canvas.width, H = canvas.height;
+  const pinchThreshold = Math.min(W, H) * PINCH_RATIO;
+
+  const mapped = raw.map(lm => {
+    const wrist = mapPoint(lm[0]);
+    const thumb = mapPoint(lm[4]);
+    const index = mapPoint(lm[8]);
+    const pinchDist = dist(thumb, index);
+    const pinching = pinchDist < pinchThreshold;
+    const pinchPoint = {
+      x: (thumb.x + index.x) / 2,
+      y: (thumb.y + index.y) / 2
+    };
+    return { wrist, thumb, index, pinchDist, pinching, pinchPoint, indexTip: index };
+  }).sort((a,b) => a.wrist.x - b.wrist.x);
+
+  state.handData = mapped.map((h, slot) => ({ ...h, slot }));
+
+  const activeSlots = new Set();
+
+  mapped.forEach((h, slot) => {
+    activeSlots.add(slot);
+    const st = state.handSlots[slot];
+
+    if(h.pinching && !st.prevPinching) onPinchStart(slot, h);
+    else if(h.pinching && st.prevPinching) onPinchMove(slot, h);
+    else if(!h.pinching && st.prevPinching) onPinchEnd(slot);
+
+    st.prevPinching = h.pinching;
+
+    if(state.mode === 'erase'){
+      eraseAt(h.indexTip);
+    } else if(state.mode === 'laser'){
+      const trail = state.laserTrails[slot];
+      trail.push({ x: h.indexTip.x, y: h.indexTip.y, t: performance.now() });
+    }
+  });
+
+  // Hand disappeared
+  for(let slot = 0; slot < 2; slot++){
+    if(!activeSlots.has(slot)){
+      if(state.handSlots[slot].prevPinching){
+        onPinchEnd(slot);
+        state.handSlots[slot].prevPinching = false;
+      }
+    }
+  }
+
+  // Prune laser
+  const now = performance.now();
+  for(const trail of state.laserTrails){
+    while(trail.length && now - trail[0].t > 650) trail.shift();
+  }
+}
+
+// ------------------------------------------------------------
+// Rendering
+// ------------------------------------------------------------
+function drawStroke(stroke, ctx2 = ctx){
+  const pts = stroke.points;
+  if(!pts || pts.length === 0) return;
+
+  ctx2.lineCap = 'round';
+  ctx2.lineJoin = 'round';
+  ctx2.strokeStyle = stroke.color || '#fff';
+  ctx2.lineWidth = stroke.width || 4;
+
+  if(pts.length === 1){
+    ctx2.beginPath();
+    ctx2.arc(pts[0].x, pts[0].y, (stroke.width || 4) / 2, 0, Math.PI*2);
+    ctx2.fillStyle = stroke.color || '#fff';
+    ctx2.fill();
+    return;
+  }
+
+  ctx2.beginPath();
+  ctx2.moveTo(pts[0].x, pts[0].y);
+  for(let i = 1; i < pts.length - 1; i++){
+    const mid = {
+      x: (pts[i].x + pts[i+1].x) / 2,
+      y: (pts[i].y + pts[i+1].y) / 2
+    };
+    ctx2.quadraticCurveTo(pts[i].x, pts[i].y, mid.x, mid.y);
+  }
+  const last = pts[pts.length - 1];
+  ctx2.lineTo(last.x, last.y);
+  ctx2.stroke();
+}
+
+function render(){
+  // Mirrored video
+  ctx.save();
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
+  ctx.restore();
+
+  // Images
+  for(const im of state.images){
+    ctx.drawImage(im.img, im.x, im.y, im.w, im.h);
+  }
+
+  // Strokes
+  for(const s of state.strokes) drawStroke(s);
+
+  // Active strokes (per hand)
+  state.handSlots.forEach(st => {
+    if(st.activeStroke) drawStroke(st.activeStroke);
+  });
+
+  // Laser trails
+  for(const trail of state.laserTrails){
+    if(trail.length < 2) continue;
+    const now = performance.now();
+    for(let i = 1; i < trail.length; i++){
+      const a = trail[i-1], b = trail[i];
+      const age = now - b.t;
+      const alpha = Math.max(0, 1 - age / 650);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = `rgba(255,60,60,${alpha})`;
+      ctx.lineWidth = 6 * alpha + 1;
+      ctx.shadowColor = 'rgba(255,60,60,0.9)';
+      ctx.shadowBlur = 14 * alpha;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  // Selection handles
+  if(state.mode === 'select' && state.selectedImage){
+    const im = state.selectedImage;
+    ctx.save();
+    ctx.setLineDash([8, 6]);
+    ctx.strokeStyle = '#4fc3f7';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(im.x, im.y, im.w, im.h);
+    ctx.setLineDash([]);
+
+    cornersOf(im).forEach(c => {
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 10, 0, Math.PI*2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#1a73e8';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  // Hand cursors
+  state.handData.forEach(h => {
+    // Thumb–index pinch line
+    ctx.beginPath();
+    ctx.moveTo(h.thumb.x, h.thumb.y);
+    ctx.lineTo(h.index.x, h.index.y);
+    ctx.strokeStyle = h.pinching ? 'rgba(255,213,79,0.95)' : 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Index tip cursor
+    ctx.beginPath();
+    ctx.arc(h.index.x, h.index.y, 8, 0, Math.PI*2);
+    ctx.fillStyle = h.pinching ? 'rgba(255,213,79,0.95)' : 'rgba(0,255,180,0.85)';
+    ctx.fill();
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    if(state.mode === 'erase'){
+      ctx.beginPath();
+      ctx.arc(h.index.x, h.index.y, ERASE_RADIUS, 0, Math.PI*2);
+      ctx.strokeStyle = 'rgba(255,80,80,0.8)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  });
+}
+
+// ------------------------------------------------------------
+// Main loop
+// ------------------------------------------------------------
+let handLandmarker = null;
+let lastVideoTime = -1;
+
+function frame(){
+  if(!handLandmarker || video.readyState < 2){
+    requestAnimationFrame(frame);
+    return;
+  }
+  if(video.currentTime !== lastVideoTime){
+    lastVideoTime = video.currentTime;
+    const results = handLandmarker.detectForVideo(video, performance.now());
+    processHands(results);
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ------------------------------------------------------------
+// Toolbar actions
+// ------------------------------------------------------------
+document.getElementById('uploadBtn').addEventListener('click', () => fileInput.click());
+
+fileInput.addEventListener('change', (e) => {
+  const files = Array.from(e.target.files || []);
+  files.forEach(file => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const maxW = Math.min(480, canvas.width * 0.5);
+      let w = img.naturalWidth;
+      let h = img.naturalHeight;
+      if(w > maxW){
+        h = h * maxW / w;
+        w = maxW;
+      }
+      const obj = {
+        img,
+        x: (canvas.width - w) / 2 + (Math.random() - 0.5) * 120,
+        y: (canvas.height - h) / 2 + (Math.random() - 0.5) * 120,
+        w,
+        h
+      };
+      state.images.push(obj);
+      state.history.push({ type: 'image', image: obj });
+      setMode('select');
+      selectImage(obj);
+      showToast('Image added. Pinch to drag, pinch corners to resize.');
+    };
+    img.src = url;
+  });
+  fileInput.value = '';
+});
+
+document.getElementById('undoBtn').addEventListener('click', () => {
+  const act = state.history.pop();
+  if(!act) return;
+  if(act.type === 'stroke'){
+    const idx = state.strokes.indexOf(act.stroke);
+    if(idx >= 0) state.strokes.splice(idx, 1);
+  } else if(act.type === 'image'){
+    const idx = state.images.indexOf(act.image);
+    if(idx >= 0) state.images.splice(idx, 1);
+    if(state.selectedImage === act.image) state.selectedImage = null;
+  }
+});
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  state.images = [];
+  state.strokes = [];
+  state.history = [];
+  state.selectedImage = null;
+  state.activeManipulation = null;
+  state.handSlots.forEach(s => { s.activeStroke = null; });
+  state.laserTrails = [[], []];
+  showToast('Cleared.');
+});
+
+document.getElementById('saveBtn').addEventListener('click', () => {
+  render();
+  canvas.toBlob(blob => {
+    if(!blob){ showToast('❌ Could not export PNG.'); return; }
+    try {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'air-whiteboard.png';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 800);
+      showToast('✅ PNG saved.');
+    } catch(e){
+      const url = URL.createObjectURL(blob);
+      const w = window.open(url, '_blank');
+      if(w) showToast('📄 Opened PNG in new tab — save manually.', 4500);
+      else showToast('❌ PNG export blocked.', 4000);
+    }
+  }, 'image/png');
+});
+
+// ------------------------------------------------------------
+// Download / copy HTML
+// ------------------------------------------------------------
+async function getSourceHTML(){
+  try {
+    if(location.protocol === 'http:' || location.protocol === 'https:'){
+      const res = await fetch(location.href, { cache: 'no-store' });
+      if(res.ok){
+        const txt = await res.text();
+        if(txt.includes('<html') || txt.includes('<!DOCTYPE')) return txt;
+      }
+    }
+  } catch(e){}
+  return ORIGINAL_HTML;
+}
+
+async function downloadHTML(){
+  const html = await getSourceHTML();
+  try {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'air-whiteboard.html';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 800);
+    showToast('✅ Download started — check Downloads.');
+  } catch(err){
+    try {
+      await navigator.clipboard.writeText(html);
+      showToast('⚠ Download blocked — HTML copied to clipboard.', 4500);
+    } catch(e2){
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const w = window.open(url, '_blank');
+      if(w) showToast('📄 Opened in new tab — Ctrl+S / Cmd+S to save.', 4500);
+      else showToast('❌ Blocked. Use Copy HTML.', 4500);
+    }
+  }
+}
+
+async function copyHTML(){
+  const html = await getSourceHTML();
+  try {
+    await navigator.clipboard.writeText(html);
+    showToast('✅ HTML copied. Paste into an editor and save as air-whiteboard.html', 5000);
+  } catch(e){
+    showToast('❌ Clipboard blocked. Use Download HTML.', 4000);
+  }
+}
+
+document.getElementById('downloadBtn').addEventListener('click', downloadHTML);
+document.getElementById('copyBtn').addEventListener('click', copyHTML);
+
+// ------------------------------------------------------------
+// Boot
+// ------------------------------------------------------------
+async function initHandLandmarker(){
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+  handLandmarker = await HandLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate: "GPU"
+    },
+    runningMode: "VIDEO",
+    numHands: 2,
+    minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+}
+
+async function setupWebcam(){
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: 1280, height: 720, facingMode: 'user' },
+    audio: false
+  });
+  video.srcObject = stream;
+  await video.play();
+  canvas.width = video.videoWidth || 1280;
+  canvas.height = video.videoHeight || 720;
+}
+
+(async function start(){
+  try {
+    await setupWebcam();
+    await initHandLandmarker();
+    setMode('draw');
+    requestAnimationFrame(frame);
+  } catch(err){
+    console.error(err);
+    showToast('Error: ' + err.message, 6000);
+  }
+})();
+</script>
+</body>
+</html>
