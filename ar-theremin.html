@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AR Hand-Tracking Theremin</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, sans-serif; color: #fff; }
+  #canvas { display: block; width: 100vw; height: 100vh; }
+  #video { display: none; }
+  #status {
+    position: fixed; top: 12px; left: 12px; color: #0f0;
+    font-size: 13px; background: rgba(0,0,0,.65); padding: 6px 12px;
+    border-radius: 6px; pointer-events: none; white-space: pre;
+    font-family: monospace; z-index: 10;
+  }
+  #downloadBtn {
+    position: fixed; top: 12px; right: 12px; z-index: 100;
+    background: #1a73e8; color: #fff; border: none;
+    padding: 8px 14px; border-radius: 6px; cursor: pointer;
+    font-size: 13px; font-weight: 500;
+  }
+  #downloadBtn:hover { background: #1557b0; }
+  #hud {
+    position: fixed; bottom: 12px; right: 12px;
+    background: rgba(0,0,0,.75); color: #0f0;
+    font-family: monospace; font-size: 11px;
+    padding: 8px 10px; border-radius: 4px;
+    line-height: 1.4; z-index: 10;
+    min-width: 200px; max-width: 40vw;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<video id="video" playsinline=""></video>
+<canvas id="canvas"></canvas>
+<div id="status">Error: Permission denied</div>
+<div id="hud"></div>
+<button id="downloadBtn">⬇ Download HTML</button>
+
+<script type="module">
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+// ============================================================
+// AUDIO — Karplus-Strong plucked-string synthesis
+// ============================================================
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const bufferCache = new Map();
+
+function createKarplusStrongBuffer(frequency, duration = 1.8, decay = 0.995) {
+  const sr = audioCtx.sampleRate;
+  const period = Math.max(2, Math.round(sr / frequency));
+  const length = Math.round(sr * duration);
+  const buffer = audioCtx.createBuffer(1, length, sr);
+  const data = buffer.getChannelData(0);
+  const noise = new Float32Array(period);
+  for (let i = 0; i < period; i++) noise[i] = Math.random() * 2 - 1;
+  let ptr = 0;
+  for (let i = 0; i < length; i++) {
+    const cur = noise[ptr];
+    const nxt = noise[(ptr + 1) % period];
+    data[i] = cur;
+    noise[ptr] = decay * 0.5 * (cur + nxt);
+    ptr = (ptr + 1) % period;
+  }
+  return buffer;
+}
+
+function playPluck(freq, volume = 0.8) {
+  const key = freq.toFixed(1);
+  let buf = bufferCache.get(key);
+  if (!buf) {
+    buf = createKarplusStrongBuffer(freq);
+    bufferCache.set(key, buf);
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  const gain = audioCtx.createGain();
+  gain.gain.value = Math.max(0.15, Math.min(1, volume)) * 0.5;
+  src.connect(gain);
+  gain.connect(audioCtx.destination);
+  src.start();
+}
+
+// ============================================================
+// MUSICAL MAPPING — 5-note scale × 5 octaves ≈ 24 notes
+// ============================================================
+const SCALE_SEMITONES = [0, 2, 3, 7, 8]; // C, D, Eb, G, Ab
+const SCALE_NAMES = ['C', 'D', 'Eb', 'G', 'Ab'];
+const BASE_MIDI = 48; // C3
+
+function lengthToNote(lengthNorm) {
+  const clamped = Math.max(0, Math.min(1, lengthNorm));
+  const noteIdx = Math.min(23, Math.floor((1 - clamped) * 24));
+  const scaleIdx = noteIdx % 5;
+  const octave = 3 + Math.floor(noteIdx / 5);
+  const semitone = SCALE_SEMITONES[scaleIdx];
+  const midi = BASE_MIDI + Math.floor(noteIdx / 5) * 12 + semitone;
+  const freq = 440 * Math.pow(2, (midi - 69) / 12);
+  return { freq, name: SCALE_NAMES[scaleIdx] + octave, midi };
+}
+
+// ============================================================
+// STATE
+// ============================================================
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const hudEl = document.getElementById('hud');
+
+let handLandmarker = null;
+let lastVideoTime = -1;
+const strings = [];       // { x1,y1,x2,y2,freq,name,pluckedAt } in normalized coords
+const fingerHistory = new Map();
+let bothPinching = false;
+let pinchMid = null;
+let lastHands = [];
+let lastFpsTime = performance.now();
+let frameCount = 0;
+let currentFps = 0;
+let hudLines = [];
+
+// ============================================================
+// INIT
+// ============================================================
+async function initHandLandmarker() {
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+  handLandmarker = await HandLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate: "GPU",
+    },
+    runningMode: "VIDEO",
+    numHands: 2,
+    minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+  });
+  statusEl.textContent = "MediaPipe ready — show your hands!";
+}
+
+async function setupWebcam() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: 1280, height: 720, facingMode: 'user' },
+    audio: false,
+  });
+  video.srcObject = stream;
+  await video.play();
+  canvas.width = video.videoWidth || 1280;
+  canvas.height = video.videoHeight || 720;
+}
+
+// ============================================================
+// GEOMETRY
+// ============================================================
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function segIntersect(a, b, c, d) {
+  const ccw = (p1, p2, p3) => (p3.y - p1.y) * (p2.x - p1.x) > (p2.y - p1.y) * (p3.x - p1.x);
+  return ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d);
+}
+
+// ============================================================
+// MAIN LOOP
+// ============================================================
+function frame() {
+  if (!handLandmarker || video.readyState < 2) {
+    requestAnimationFrame(frame);
+    return;
+  }
+  frameCount++;
+  const now = performance.now();
+  if (now - lastFpsTime > 500) {
+    currentFps = Math.round(frameCount * 1000 / (now - lastFpsTime));
+    frameCount = 0;
+    lastFpsTime = now;
+  }
+  if (video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    const results = handLandmarker.detectForVideo(video, now);
+    handleHands(results, now);
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ============================================================
+// HAND LOGIC
+// ============================================================
+function handleHands(results, now) {
+  const hands = results.landmarks || [];
+  lastHands = hands;
+
+  hudLines = [];
+  hudLines.push(`hands ${hands.length}  points ${hands.length * 21}  strings ${strings.length}  fps ${currentFps}`);
+
+  const handData = hands.map((lm, idx) => {
+    const thumb = lm[4], index = lm[8];
+    const gap = dist(thumb, index);
+    const pinching = gap < 0.045;
+    const mid = { x: (thumb.x + index.x) / 2, y: (thumb.y + index.y) / 2 };
+    return { lm, idx, gap, pinching, mid, wristX: lm[0].x };
+  });
+
+  handData.sort((a, b) => a.wristX - b.wristX);
+
+  let pinchLeft = false, pinchRight = false;
+  if (handData.length === 2) {
+    pinchLeft = handData[0].pinching;
+    pinchRight = handData[1].pinching;
+    if (pinchLeft) hudLines.push(`> fingers touch  gap ${handData[0].gap.toFixed(2)}  - pinch`);
+    if (pinchRight) hudLines.push(`> fingers touch  gap ${handData[1].gap.toFixed(2)}  - pinch`);
+  }
+
+  if (pinchLeft && pinchRight) {
+    bothPinching = true;
+    pinchMid = {
+      left: { ...handData[0].mid },
+      right: { ...handData[1].mid },
+    };
+  } else if (bothPinching) {
+    bothPinching = false;
+    if (pinchMid) {
+      const lenNorm = dist(pinchMid.left, pinchMid.right);
+      if (lenNorm > 0.06) {
+        const note = lengthToNote(lenNorm);
+        strings.push({
+          x1: pinchMid.left.x, y1: pinchMid.left.y,
+          x2: pinchMid.right.x, y2: pinchMid.right.y,
+          freq: note.freq, name: note.name,
+          pluckedAt: 0,
+        });
+        if (strings.length > 8) strings.shift();
+        hudLines.push(`> string created  len ${lenNorm.toFixed(2)}  note ${note.name}`);
+      }
+    }
+    pinchMid = null;
+  }
+
+  // Fingertip crossing detection
+  handData.forEach((h) => {
+    const tips = [4, 8, 12, 16, 20];
+    tips.forEach((tipIdx) => {
+      const tip = h.lm[tipIdx];
+      const key = `${h.idx}-${tipIdx}`;
+      const prev = fingerHistory.get(key);
+      if (prev && strings.length > 0) {
+        strings.forEach((str) => {
+          const s1 = { x: str.x1, y: str.y1 };
+          const s2 = { x: str.x2, y: str.y2 };
+          if (segIntersect(prev, tip, s1, s2)) {
+            const dt = Math.max(1, now - prev.t);
+            const pxPerSec = Math.round(dist(prev, tip) * canvas.width / (dt / 1000));
+            const volume = Math.min(1, 0.4 + pxPerSec / 3000);
+            playPluck(str.freq, volume);
+            str.pluckedAt = now;
+            hudLines.push(`> flick ${pxPerSec} px/s  - play ${str.name}`);
+          }
+        });
+      }
+      fingerHistory.set(key, { x: tip.x, y: tip.y, t: now });
+    });
+  });
+
+  fingerHistory.forEach((v, k) => {
+    if (now - v.t > 600) fingerHistory.delete(k);
+  });
+
+  hudEl.innerHTML = hudLines.join('<br>');
+}
+
+// ============================================================
+// RENDER
+// ============================================================
+function render() {
+  ctx.save();
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
+  ctx.restore();
+
+  const now = performance.now();
+
+  strings.forEach((str) => {
+    const x1 = (1 - str.x1) * canvas.width;
+    const y1 = str.y1 * canvas.height;
+    const x2 = (1 - str.x2) * canvas.width;
+    const y2 = str.y2 * canvas.height;
+
+    const age = now - str.pluckedAt;
+    const glow = age < 250 ? 1 - age / 250 : 0;
+
+    const grad = ctx.createLinearGradient(x1, y1, x2, y2);
+    grad.addColorStop(0, `rgba(255,180,220,${0.7 + glow * 0.3})`);
+    grad.addColorStop(0.5, `rgba(255,255,200,${0.7 + glow * 0.3})`);
+    grad.addColorStop(1, `rgba(200,220,255,${0.7 + glow * 0.3})`);
+
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 3 + glow * 5;
+    ctx.shadowColor = glow > 0 ? 'rgba(255,255,150,0.9)' : 'rgba(255,200,220,0.6)';
+    ctx.shadowBlur = 8 + glow * 25;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    drawArrow(x1, y1, x2, y2);
+    drawArrow(x2, y2, x1, y1);
+
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    ctx.font = 'bold 14px monospace';
+    ctx.fillStyle = `rgba(255,255,255,${0.6 + glow * 0.4})`;
+    ctx.textAlign = 'center';
+    ctx.fillText(str.name, mx, my - 10);
+  });
+
+  if (bothPinching && pinchMid) {
+    const x1 = (1 - pinchMid.left.x) * canvas.width;
+    const y1 = pinchMid.left.y * canvas.height;
+    const x2 = (1 - pinchMid.right.x) * canvas.width;
+    const y2 = pinchMid.right.y * canvas.height;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 8]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  lastHands.forEach((landmarks) => {
+    const connections = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20],
+    ];
+    ctx.strokeStyle = 'rgba(255,60,60,0.85)';
+    ctx.lineWidth = 2;
+    connections.forEach(([a, b]) => {
+      const p1 = landmarks[a], p2 = landmarks[b];
+      ctx.beginPath();
+      ctx.moveTo((1 - p1.x) * canvas.width, p1.y * canvas.height);
+      ctx.lineTo((1 - p2.x) * canvas.width, p2.y * canvas.height);
+      ctx.stroke();
+    });
+    landmarks.forEach((lm) => {
+      const x = (1 - lm.x) * canvas.width;
+      const y = lm.y * canvas.height;
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#00ff00';
+      ctx.fill();
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+    });
+  });
+}
+
+function drawArrow(tipX, tipY, otherX, otherY) {
+  const outward = Math.atan2(tipY - otherY, tipX - otherX);
+  const size = 12;
+  const w1x = tipX + Math.cos(outward + 2.7) * size;
+  const w1y = tipY + Math.sin(outward + 2.7) * size;
+  const w2x = tipX + Math.cos(outward - 2.7) * size;
+  const w2y = tipY + Math.sin(outward - 2.7) * size;
+
+  ctx.beginPath();
+  ctx.moveTo(w1x, w1y);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(w2x, w2y);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 2;
+  ctx.shadowColor = 'rgba(255,255,255,0.6)';
+  ctx.shadowBlur = 6;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+// ============================================================
+// DOWNLOAD HANDLER — saves the running page as an HTML file
+// ============================================================
+document.getElementById('downloadBtn').addEventListener('click', () => {
+  const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+  const blob = new Blob([html], { type: 'text/html' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'ar-theremin.html';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+// Unlock audio on first user gesture
+['click', 'touchstart', 'keydown'].forEach((ev) => {
+  document.addEventListener(ev, () => {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }, { once: true, passive: true });
+});
+
+// ============================================================
+// BOOT
+// ============================================================
+async function start() {
+  await setupWebcam();
+  await initHandLandmarker();
+  requestAnimationFrame(frame);
+}
+start().catch((err) => {
+  console.error(err);
+  statusEl.textContent = 'Error: ' + err.message;
+});
+</script>
+
+</body></html>
